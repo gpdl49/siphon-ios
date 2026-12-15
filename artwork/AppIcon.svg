@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Siphon</title>
+  <desc>A siphon tube arcing out of a play button and down into a tray, on a teal-to-indigo gradient.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#1fb5a8"/>
+      <stop offset="1" stop-color="#2b2f8f"/>
+    </linearGradient>
+    <linearGradient id="tube" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d9f4f1"/>
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed opaque artwork; iOS applies the corner mask. -->
+  <path fill="url(#background)" d="M0 0h1024v1024H0z"/>
+  <!-- Source: a rounded play button. -->
+  <rect x="150" y="430" width="300" height="230" rx="56" fill="#ffffff" fill-opacity="0.18"/>
+  <path d="M262 490v110l92-55z" fill="#ffffff"/>
+  <!-- The siphon tube arcs up and over, then down. -->
+  <path d="M300 430V360a170 170 0 0 1 340 0v250" fill="none" stroke="url(#tube)" stroke-width="72" stroke-linecap="round"/>
+  <!-- Arrow head and tray. -->
+  <path d="M520 600h240L640 730z" fill="#ffffff"/>
+  <path d="M480 820h320" stroke="#ffffff" stroke-width="56" stroke-linecap="round"/>
+</svg>

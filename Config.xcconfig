@@ -1,0 +1,35 @@
+// Build settings shared by every Siphon target.
+// Personal overrides go in Local.xcconfig (gitignored); see
+// Local.xcconfig.example.
+//
+// "//" starts a comment in xcconfig files, so URLs are written as
+// https:/$()/host: the empty $() keeps the double slash.
+
+// Paid team used for TestFlight builds.
+DEVELOPMENT_TEAM = 2J2LYH5QBS
+
+// Bundle IDs are $(SIPHON_BUNDLE_PREFIX).siphon and .siphon.share; the App
+// Group and the shared keychain group follow the prefix.
+SIPHON_BUNDLE_PREFIX = xyz.vidur
+SIPHON_APP_GROUP = group.$(SIPHON_BUNDLE_PREFIX).siphon
+SIPHON_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(SIPHON_BUNDLE_PREFIX).siphon.shared
+
+// MeTube (behind oauth2-proxy) and the Zitadel issuer.
+SIPHON_DEFAULT_SERVER_URL = https:/$()/siphon.vidur.xyz
+SIPHON_OIDC_ISSUER = https:/$()/z.vidur.xyz
+// Public client ID of the Zitadel "Siphon iOS" app. Empty here; CI sets it
+// from the SIPHON_OIDC_CLIENT_ID repository variable, local builds from
+// Local.xcconfig. When empty, the app sends requests without a token.
+SIPHON_OIDC_CLIENT_ID =
+// Custom URL scheme for the OIDC redirects
+// (xyz.vidur.siphon://oauth/callback and ://oauth/logout). Registered in
+// Zitadel, so it does not follow SIPHON_BUNDLE_PREFIX.
+SIPHON_URL_SCHEME = xyz.vidur.siphon
+
+// Entitlements files; set both to empty in Local.xcconfig to build without
+// App Group / keychain sharing (settings and sign-in then aren't shared with
+// the Share Extension).
+SIPHON_APP_ENTITLEMENTS = Siphon/Siphon.entitlements
+SIPHON_SHARE_ENTITLEMENTS = SiphonShare/SiphonShare.entitlements
+
+#include? "Local.xcconfig"

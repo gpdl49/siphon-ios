@@ -1,0 +1,174 @@
+name: iOS
+
+# Adapted from gpdl49/homestacks .github/workflows/homepage-ios.yaml.
+# Tests run on every PR and push; pushes to main also upload a signed build
+# to TestFlight when the SIPHON_TESTFLIGHT repository variable is "true".
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      verify_signing:
+        description: Export and verify the signed app from main without uploading
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  IOS_SDK_VERSION: '27.2'
+  SIMULATOR: iPhone 17
+
+jobs:
+  test:
+    if: ${{ !inputs.verify_signing }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install: false
+      - name: Generate Xcode project
+        run: |
+          mise install xcodegen
+          mise exec -- xcodegen generate
+      - name: Unit tests
+        run: |
+          xcodebuild -version
+          xcodebuild test -project Siphon.xcodeproj -scheme Siphon \
+            -destination "platform=iOS Simulator,name=$SIMULATOR,OS=$IOS_SDK_VERSION" \
+            -resultBundlePath "$RUNNER_TEMP/SiphonTests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Unsigned release archive
+        if: github.event_name == 'pull_request'
+        run: scripts/release.sh archive verify-unsigned "$RUNNER_TEMP/Siphon.xcarchive" "$GITHUB_RUN_NUMBER"
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SiphonTests.xcresult
+          path: ${{ runner.temp }}/SiphonTests.xcresult
+          retention-days: 7
+
+  testflight:
+    needs: test
+    if: >-
+      ${{ !cancelled() && vars.SIPHON_TESTFLIGHT == 'true' &&
+      github.repository == 'gpdl49/siphon-ios' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (inputs.verify_signing || needs.test.result == 'success') }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      IOS_DEVELOPMENT_TEAM: ${{ vars.APPLE_TEAM_ID || '2J2LYH5QBS' }}
+    concurrency:
+      group: siphon-ios-testflight
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install: false
+      - name: Check release configuration
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          SIPHON_OIDC_CLIENT_ID: ${{ vars.SIPHON_OIDC_CLIENT_ID }}
+        run: |
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 SIPHON_OIDC_CLIENT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing $name; see README.md (Continuous delivery)"
+              exit 1
+            fi
+          done
+      - name: Generate Xcode project
+        run: |
+          mise install xcodegen
+          mise exec -- xcodegen generate
+      - name: Write temporary signing key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          (umask 077 && printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8")
+      - name: Prepare release archive
+        env:
+          SIPHON_OIDC_CLIENT_ID: ${{ vars.SIPHON_OIDC_CLIENT_ID }}
+          RELEASE_MODE: ${{ inputs.verify_signing && 'verify-signed' || 'upload' }}
+        run: |
+          xcodebuild -version
+          sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)
+          if [[ "$sdk_version" != "$IOS_SDK_VERSION" ]]; then
+            echo "::error::Expected iOS SDK $IOS_SDK_VERSION, found $sdk_version."
+            exit 1
+          fi
+          scripts/release.sh archive "$RELEASE_MODE" "$RUNNER_TEMP/Siphon.xcarchive" "$GITHUB_RUN_NUMBER"
+      - name: Export signed IPA
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cp ExportOptions.plist "$RUNNER_TEMP/ExportOptions.plist"
+          /usr/libexec/PlistBuddy -c "Set :teamID $IOS_DEVELOPMENT_TEAM" "$RUNNER_TEMP/ExportOptions.plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Siphon.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/Export" \
+            -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" -quiet
+      - name: Verify signed IPA
+        run: |
+          unzip -q "$RUNNER_TEMP/Export/Siphon.ipa" -d "$RUNNER_TEMP/SignedIPA"
+          app="$RUNNER_TEMP/SignedIPA/Payload/Siphon.app"
+          sdk=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$app/Info.plist")
+          if [[ "$sdk" != "iphoneos$IOS_SDK_VERSION" ]]; then
+            echo "::error::Expected the signed app to use iphoneos$IOS_SDK_VERSION, found $sdk."
+            exit 1
+          fi
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+          build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")
+          if [[ "$bundle_id" != xyz.vidur.siphon || "$build_number" != "$GITHUB_RUN_NUMBER" ]]; then
+            echo "::error::The signed app has the wrong bundle ID or build number."
+            exit 1
+          fi
+          codesign --verify --deep --strict "$app"
+          signature=$(codesign -d --verbose=4 "$app" 2>&1)
+          if ! grep -Fxq "TeamIdentifier=$IOS_DEVELOPMENT_TEAM" <<< "$signature" ||
+             ! grep -Eq '^Authority=(Apple Distribution:|iPhone Distribution:)' <<< "$signature"; then
+            echo "::error::Expected an Apple distribution signature for the configured team."
+            exit 1
+          fi
+          scripts/release.sh verify-ipa "$app"
+      - name: Upload to TestFlight
+        if: ${{ success() && needs.test.result == 'success' && !inputs.verify_signing }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          API_PRIVATE_KEYS_DIR="$RUNNER_TEMP" xcrun altool --upload-app \
+            -f "$RUNNER_TEMP/Export/Siphon.ipa" --type ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          echo "App Store Connect accepted build $GITHUB_RUN_NUMBER. Check TestFlight for processing status." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary signing key
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: rm -f "$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"

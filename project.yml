@@ -1,0 +1,150 @@
+# XcodeGen spec. Generate the project with `xcodegen generate`.
+# Personal settings (team ID, bundle prefix) go in Local.xcconfig, see
+# Local.xcconfig.example. Values referenced as $(SIPHON_*) come from
+# Config.xcconfig.
+name: Siphon
+
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    GENERATE_INFOPLIST_FILE: NO
+
+targets:
+  Siphon:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: Config.xcconfig
+      Release: Config.xcconfig
+    sources:
+      - path: Siphon
+        excludes:
+          - "*.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_NAME: Siphon
+        PRODUCT_BUNDLE_IDENTIFIER: $(SIPHON_BUNDLE_PREFIX).siphon
+        CODE_SIGN_ENTITLEMENTS: $(SIPHON_APP_ENTITLEMENTS)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Siphon/Info.plist
+      properties:
+        CFBundleDisplayName: Siphon
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSPhotoLibraryAddUsageDescription: Siphon saves downloaded videos to your photo library when you ask it to.
+        CFBundleURLTypes:
+          - CFBundleURLName: $(SIPHON_URL_SCHEME)
+            CFBundleURLSchemes: [$(SIPHON_URL_SCHEME)]
+        SiphonDefaultServerURL: $(SIPHON_DEFAULT_SERVER_URL)
+        SiphonAppGroup: $(SIPHON_APP_GROUP)
+        SiphonOIDCIssuer: $(SIPHON_OIDC_ISSUER)
+        SiphonOIDCClientID: $(SIPHON_OIDC_CLIENT_ID)
+        SiphonURLScheme: $(SIPHON_URL_SCHEME)
+    dependencies:
+      - target: SiphonShare
+        embed: true
+
+  SiphonShare:
+    type: app-extension
+    platform: iOS
+    configFiles:
+      Debug: Config.xcconfig
+      Release: Config.xcconfig
+    sources:
+      - path: SiphonShare
+        excludes:
+          - "*.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_NAME: SiphonShare
+        PRODUCT_BUNDLE_IDENTIFIER: $(SIPHON_BUNDLE_PREFIX).siphon.share
+        CODE_SIGN_ENTITLEMENTS: $(SIPHON_SHARE_ENTITLEMENTS)
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: SiphonShare/Info.plist
+      properties:
+        CFBundleDisplayName: Siphon
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SiphonDefaultServerURL: $(SIPHON_DEFAULT_SERVER_URL)
+        SiphonAppGroup: $(SIPHON_APP_GROUP)
+        SiphonOIDCIssuer: $(SIPHON_OIDC_ISSUER)
+        SiphonOIDCClientID: $(SIPHON_OIDC_CLIENT_ID)
+        SiphonURLScheme: $(SIPHON_URL_SCHEME)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+
+  SiphonTests:
+    type: bundle.unit-test
+    platform: iOS
+    configFiles:
+      Debug: Config.xcconfig
+      Release: Config.xcconfig
+    sources:
+      - path: SiphonTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SIPHON_BUNDLE_PREFIX).siphon.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Siphon.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Siphon
+        BUNDLE_LOADER: $(TEST_HOST)
+    info:
+      path: SiphonTests/Info.plist
+      properties: {}
+    dependencies:
+      - target: Siphon
+
+schemes:
+  Siphon:
+    build:
+      targets:
+        Siphon: all
+        SiphonTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - SiphonTests
+    archive:
+      config: Release
