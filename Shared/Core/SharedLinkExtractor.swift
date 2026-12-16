@@ -12,12 +12,12 @@ enum SharedLinkExtractor {
     /// Type identifiers worth loading, most specific first.
     static func candidateTypes(_ registered: [String]) -> [String] {
         let preferred = [UTType.url.identifier, UTType.plainText.identifier, UTType.text.identifier]
-        var ordered = preferred.filter(registered.contains)
-        ordered += registered.filter { identifier in
+        let ordered = preferred.filter(registered.contains)
+        let others = registered.filter { identifier in
             guard !ordered.contains(identifier), let type = UTType(identifier) else { return false }
             return type.conforms(to: .url) || type.conforms(to: .text)
         }
-        return ordered
+        return ordered + others
     }
 
     /// A cleaned web link from one item, or nil. File URLs are ignored.
