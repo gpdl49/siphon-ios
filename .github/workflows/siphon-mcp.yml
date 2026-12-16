@@ -1,0 +1,33 @@
+name: Siphon MCP
+
+on:
+  pull_request:
+    paths:
+      - 'server/**'
+      - '.github/workflows/siphon-mcp.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - '.github/workflows/siphon-mcp.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install: false
+      - name: Run server tests
+        run: mise exec uv@0.13.15 -- uv run --project server --locked --python 3.12 pytest server/tests

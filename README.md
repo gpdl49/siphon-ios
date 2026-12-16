@@ -41,6 +41,9 @@ https://siphon.vidur.xyz  ── oauth2-proxy (needs the "siphon" role) ──�
 - **Shared queue.** MeTube has one queue for everyone using the server. Siphon
   shows all of it.
 
+The [Siphon MCP server](server/README.md) provides separately authorized video
+submission and per-user job status over Streamable HTTP.
+
 ### Code layout
 
 | Path | What |
