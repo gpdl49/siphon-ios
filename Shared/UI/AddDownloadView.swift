@@ -34,6 +34,15 @@ struct AddDownloadView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .lineLimit(1...4)
+                    // In the form rather than the toolbar: iOS 26 draws a
+                    // glass circle around toolbar items, which clashes with
+                    // PasteButton's own filled background.
+                    PasteButton(payloadType: String.self) { strings in
+                        if let url = strings.lazy.compactMap(URLCleaner.prepare).first {
+                            urlText = url.absoluteString
+                        }
+                    }
+                    .buttonBorderShape(.capsule)
                 } else {
                     Text(preparedURL?.absoluteString ?? urlText)
                         .font(.callout)

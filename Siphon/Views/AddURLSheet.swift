@@ -27,16 +27,6 @@ struct AddURLSheet: View {
                     model.handleAuthError(error)
                 }
             )
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    PasteButton(payloadType: String.self) { strings in
-                        if let url = strings.lazy.compactMap(URLCleaner.prepare).first {
-                            urlText = url.absoluteString
-                        }
-                    }
-                    .labelStyle(.iconOnly)
-                }
-            }
         }
         .onAppear {
             guard !prefilled else { return }

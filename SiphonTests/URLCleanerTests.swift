@@ -60,3 +60,45 @@ struct ServerURLTests {
         #expect(ServerURL.normalize("ftp://example.com") == nil)
     }
 }
+
+struct SharedLinkExtractorTests {
+    @Test func acceptsURLObjects() {
+        let url = URL(string: "https://youtube.com/shorts/5Cl8ToQhEB0?si=abc")!
+        #expect(SharedLinkExtractor.url(from: url)?.absoluteString == "https://youtube.com/shorts/5Cl8ToQhEB0")
+    }
+
+    @Test func acceptsStringsUnderPublicURL() {
+        #expect(SharedLinkExtractor.url(from: "https://youtu.be/dQw4w9WgXcQ?si=x")?.absoluteString
+            == "https://youtu.be/dQw4w9WgXcQ")
+    }
+
+    @Test func findsLinkInsideSharedText() {
+        let text = NSAttributedString(string: "Watch this! https://www.youtube.com/watch?v=abc&t=3s")
+        #expect(SharedLinkExtractor.url(from: text)?.absoluteString == "https://www.youtube.com/watch?v=abc")
+    }
+
+    @Test func decodesUTF8Data() {
+        let data = Data("https://vimeo.com/123".utf8)
+        #expect(SharedLinkExtractor.url(from: data)?.absoluteString == "https://vimeo.com/123")
+    }
+
+    @Test func decodesNSURLPropertyListData() throws {
+        // NSURL's item-provider representation: a bplist array of
+        // [relative string, base string, {}].
+        let plist: [Any] = ["https://youtube.com/shorts/xyz", "", [String: Any]()]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        #expect(SharedLinkExtractor.url(from: data)?.absoluteString == "https://youtube.com/shorts/xyz")
+    }
+
+    @Test func ignoresFileURLsAndJunk() {
+        #expect(SharedLinkExtractor.url(from: URL(fileURLWithPath: "/tmp/video.mp4")) == nil)
+        #expect(SharedLinkExtractor.url(from: "no link here") == nil)
+        #expect(SharedLinkExtractor.url(from: 42) == nil)
+        #expect(SharedLinkExtractor.url(from: nil) == nil)
+    }
+
+    @Test func ordersCandidateTypesLinkFirst() {
+        let types = SharedLinkExtractor.candidateTypes(["public.jpeg", "public.plain-text", "public.url"])
+        #expect(types == ["public.url", "public.plain-text"])
+    }
+}

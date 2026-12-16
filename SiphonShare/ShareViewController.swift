@@ -24,9 +24,8 @@ final class ShareViewController: UIViewController {
         ])
         host.didMove(toParent: self)
 
-        let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
-            .flatMap { $0.attachments ?? [] }
-        Task { await model.load(from: providers) }
+        let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
+        Task { await model.load(from: items) }
     }
 }
 
@@ -42,16 +41,20 @@ final class ShareModel {
 
     var state = State.loading
     var urlText = ""
+    /// What the sharing app sent, shown when no link was found.
+    var receivedTypes: [String] = []
     let settings = SettingsStore()
     let auth = AuthManager.makeDefault()
     @ObservationIgnored var finish: () -> Void = {}
 
-    func load(from providers: [NSItemProvider]) async {
+    func load(from items: [NSExtensionItem]) async {
         if let auth, !(await auth.hasSession) {
             state = .signedOut
             return
         }
-        guard let url = await Self.firstURL(in: providers) else {
+        guard let url = await Self.firstURL(in: items) else {
+            receivedTypes = Array(Set(items.flatMap { $0.attachments ?? [] }
+                .flatMap(\.registeredTypeIdentifiers))).sorted()
             state = .noLink
             return
         }
@@ -59,26 +62,27 @@ final class ShareModel {
         state = .ready
     }
 
-    /// Prefers a shared web URL; otherwise finds a link inside shared text.
-    private static func firstURL(in providers: [NSItemProvider]) async -> URL? {
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-            if let url = await loadURL(provider), URLCleaner.isWebURL(url) { return URLCleaner.clean(url) }
+    /// Tries every link- or text-like representation of every attachment,
+    /// then the item's own text (some apps put the link only there).
+    private static func firstURL(in items: [NSExtensionItem]) async -> URL? {
+        for provider in items.flatMap({ $0.attachments ?? [] }) {
+            for type in SharedLinkExtractor.candidateTypes(provider.registeredTypeIdentifiers) {
+                if let url = await loadURL(provider, type: type) { return url }
+            }
         }
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
-            if let text = await loadText(provider), let url = URLCleaner.prepare(text) { return url }
+        for item in items {
+            for text in [item.attributedContentText, item.attributedTitle].compactMap({ $0?.string }) {
+                if let url = URLCleaner.prepare(text) { return url }
+            }
         }
         return nil
     }
 
-    private static func loadURL(_ provider: NSItemProvider) async -> URL? {
+    private static func loadURL(_ provider: NSItemProvider, type: String) async -> URL? {
         await withCheckedContinuation { continuation in
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
-        }
-    }
-
-    private static func loadText(_ provider: NSItemProvider) async -> String? {
-        await withCheckedContinuation { continuation in
-            _ = provider.loadObject(ofClass: String.self) { text, _ in continuation.resume(returning: text) }
+            provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
+                continuation.resume(returning: SharedLinkExtractor.url(from: item))
+            }
         }
     }
 }
@@ -93,7 +97,9 @@ struct ShareRootView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             case .noLink:
                 message("No link found", systemImage: "link.badge.plus",
-                        detail: "Share a web page or a video link to send it to Siphon.")
+                        detail: "Share a web page or a video link to send it to Siphon."
+                            + (model.receivedTypes.isEmpty ? "" :
+                                "\n\nReceived: " + model.receivedTypes.joined(separator: ", ")))
             case .signedOut:
                 message("Open Siphon to sign in", systemImage: "person.crop.circle.badge.exclamationmark",
                         detail: "Sign in once in the Siphon app, then share again.")
