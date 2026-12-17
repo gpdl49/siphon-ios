@@ -69,38 +69,94 @@ uv run --locked --python 3.12 pytest
 The tests use fake MeTube and Zitadel HTTP responses and run the authenticated
 MCP endpoint in process.
 
+For a private source checkout with configuration available, run the
+ASGI factory from this directory.
+
+```fish
+uv run --locked --no-dev uvicorn siphon_mcp.runtime:configured_app --factory --host 127.0.0.1
+```
+
+## Container release
+
+The Siphon MCP workflow builds and smoke-tests the locked image on native
+amd64 and arm64 Linux runners. The smoke test uses the pinned MeTube image
+in a network namespace without internet access and sends no download
+requests.
+
+After release approval, dispatch `Siphon MCP` from `main` with
+`publish=true`. The publishing job uses the `siphon-mcp-publish` GitHub
+environment. Configure its required reviewers before enabling release
+publishing. Capture the verified
+`ghcr.io/gpdl49/siphon-mcp:sha-<commit>@sha256:<index-digest>` reference
+and confirm Centerpoint has read access to the package. The workflow has
+no cluster credentials or deployment step.
+
 ## Homestacks deployment handoff
 
-Keep production exposure disabled. The shared disposable Zitadel proof
-passed. App registration, the least-privilege reader, and the selected
-client's browser flow must be verified before routing production traffic.
+Stage Siphon after the Wardrobe pilot. The previous two-user disposable
+Zitadel proof established the token contract. The production application
+registrations, scoped credential, and selected client's login still need
+to be verified in the rollout environment.
 
-- Run the adapter alongside MeTube in the existing Centerpoint Siphon pod.
-  MeTube binds `http://127.0.0.1:8081/` and its Service publishes
-  oauth2-proxy only. The adapter uses loopback for `POST /add` and
-  `GET /history`. Keep the MeTube listener private. The existing app and
-  web route continue through oauth2-proxy.
-- Use one adapter process with a private persistent volume for its SQLite
-  database and WAL files. Do not mount the MeTube downloads or state
-  directories. Resolve SQLite storage ownership and retention as part of the
-  deployment. Route only `/mcp` and its protected-resource metadata to the
-  adapter when exposure is approved. Preserve the external Host header and
-  allow the adapter to reach Zitadel over HTTPS. Apply a request deadline
-  suitable for MeTube's synchronous extraction before add completes.
-- Register a dedicated Siphon MCP project, its allowed public PKCE clients,
-  and a confidential API app for introspection. Verify both the user read
-  and project grant search with a dedicated read identity scoped to the
-  intended organization and project. Keep the introspection secret and
-  role reader credential in the deployment secret store. The disposable
-  proof used broader privileges than a production reader should receive.
-- Build the Python component from this directory and install the locked
-  dependencies. The ASGI factory is
-  `siphon_mcp.runtime:configured_app`. A private instance can be started
-  from this directory with this command once its configuration exists.
+Centerpoint's `centerpoint` node is amd64 and has the ZFS pool used by the
+current Siphon PVC. The `centerpoint-pi5` worker is arm64 and does not host
+that pool. Build both `linux/amd64` and `linux/arm64`, and use the verified
+multi-platform index digest as the Deployment image pin. The existing
+MeTube and oauth2-proxy images keep their current release paths.
 
-  ```fish
-  uv run --locked --no-dev uvicorn siphon_mcp.runtime:configured_app --factory --host 127.0.0.1
-  ```
+### Centerpoint manifests
+
+Paths in this table are relative to
+[`clusters/centerpoint/siphon-system`](https://github.com/gpdl49/homestacks/tree/002e86f43904ea7c4a383d0d9da8ecee9ec00864/clusters/centerpoint/siphon-system).
+
+| Manifest | Change after the Wardrobe pilot |
+| --- | --- |
+| `install/02b-pvc-mcp-jobs.yaml` and `install/kustomization.yaml` | Add the `siphon-mcp-jobs` PVC, 1 GiB `ReadWriteOnce` on `openebs-zfs`, and include it. SQLite creates its WAL beside the database and needs a writable directory on local storage. |
+| `install/03-deployment.yaml` | Add `siphon-mcp` to the existing single-replica `Recreate` Deployment. Bind the adapter to `0.0.0.0:8000` as named port `mcp` and mount only its PVC at `/var/lib/siphon-mcp`. Initialize ownership for UID/GID 65532 on that mount alone, with mode 0700. Run the adapter with a read-only root filesystem, no added capabilities and privilege escalation disabled. Use the Siphon MCP Secrets below and add them to the Reloader annotation. |
+| `install/04b-service-mcp.yaml` and `install/kustomization.yaml` | Include a separate ClusterIP Service named `siphon-mcp`, selecting the `siphon` pod and mapping TCP 8000 to `mcp`. The current Service on 4180 serves the web and iOS clients. |
+| `install/05-network-policies.yaml` | Extend staged gateway ingress to TCP 8000. Keep DNS and HTTPS egress to the fixed Zitadel issuer. Verify the allow and deny paths once policy enforcement is available. |
+| `routing/02-httproute-siphon-mcp.yaml` and `routing/kustomization.yaml` | Add and include the route only after the private checks below. Use the existing `centerpoint-gateway` HTTPS wildcard listener for `siphon-mcp.vidur.xyz`. Confirm this hostname resolves to the gateway. Match `Exact` paths `/mcp` and `/.well-known/oauth-protected-resource/mcp` to `siphon-mcp:8000`, preserving the external Host and bearer header. Set `SIPHON_MCP_RESOURCE_URL=https://siphon-mcp.vidur.xyz/mcp`. Give the MCP rule a 90 s request timeout for MeTube extraction, the subsequent history lookup, and identity checks. The existing web and iOS hostname continues through oauth2-proxy. |
+
+`flux/install.yaml` already waits for `nfs-server` and `openebs-install`.
+`flux/routing.yaml` waits for `siphon-system` and `kgateway-config`. Stage
+the workload and routing changes separately. The Wardrobe pilot is an
+ordering dependency for the rollout, outside the steady-state Flux
+dependency graph. For a private image, include a namespace-scoped
+registry pull Secret in `secrets/kustomization.yaml` and reference it from
+the Deployment's `imagePullSecrets`.
+
+MeTube stays on `127.0.0.1:8081` within the pod's network namespace. The
+adapter uses its fixed loopback client for `POST /add`, `GET /history`,
+and the read-only `GET /version` connectivity check. It holds no MeTube
+credentials and needs no MeTube volume. Use `GET /healthz` for container
+liveness. Check `GET /readyz` privately through port-forwarding before
+routing. It returns 200 when MeTube's version response is reachable and
+503 otherwise. Keep it off the Pod readiness gate because that gate
+also controls Service endpoints for the web and iOS clients. Keep both
+probe paths out of the Gateway route.
+
+### Zitadel and secrets
+
+Use the Sinkhole provisioning tree
+[`crossplane-system/zitadel-apps`](https://github.com/gpdl49/homestacks/tree/002e86f43904ea7c4a383d0d9da8ecee9ec00864/clusters/sinkhole/crossplane-system/zitadel-apps)
+for the dedicated Siphon MCP audience project, public PKCE clients and
+confidential introspection application. Keep the existing Siphon role
+definition in `56-roles-siphon.yaml`. Deliver `project_id`, `oidc_client_id`,
+`introspection_client_id`, and `introspection_client_secret` keys in
+`siphon-mcp-zitadel` and the dedicated reader's `token` key in
+`siphon-mcp-role-reader`. If the credentials are provisioned in Sinkhole,
+add dedicated PushSecrets under
+[`external-secrets-system/push`](https://github.com/gpdl49/homestacks/tree/002e86f43904ea7c4a383d0d9da8ecee9ec00864/clusters/sinkhole/external-secrets-system/push),
+include them in its kustomization, and reuse
+`stores/secretstore-centerpoint-siphon-system.yaml` to deliver them to
+Centerpoint. Bind only the MCP container to these Secrets.
+
+Before adding the route, confirm image pull by digest, database creation
+on the new PVC, loopback readiness, metadata discovery, and the missing
+bearer challenge. With the selected client, check PKCE sign-in, a
+valid-user tool listing, a denied role, role removal with a previously
+issued token, and native ID token rejection. These checks require no
+video submission.
 
 | Environment variable | Meaning |
 | --- | --- |
@@ -113,4 +169,4 @@ client's browser flow must be verified before routing production traffic.
 | `SIPHON_ZITADEL_ROLE_READER_TOKEN` | Bearer credential for user and grant reads |
 | `SIPHON_ZITADEL_ORG_ID` | Organization that owns the Homestacks project and `siphon` grants |
 | `SIPHON_HOMESTACKS_PROJECT_ID` | Existing project that defines the `siphon` role |
-| `SIPHON_MCP_DATABASE` | Private, writable SQLite database path |
+| `SIPHON_MCP_DATABASE` | Private, writable SQLite path. The image defaults to `/var/lib/siphon-mcp/jobs.sqlite3`. |

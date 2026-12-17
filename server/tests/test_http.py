@@ -13,6 +13,8 @@ from siphon_mcp.auth import (
     ZitadelSiphonRole,
 )
 from siphon_mcp.http import create_app
+from siphon_mcp.jobs import Jobs
+from siphon_mcp.runtime import configured_app
 
 ISSUER = "https://issuer.example"
 SERVER = "https://siphon.example"
@@ -98,6 +100,60 @@ def test_metadata_and_bearer_challenge(server):
     }
     assert not identity.tokens
     assert not jobs.calls
+
+
+@pytest.mark.parametrize("setting,value,error", [
+    ("SIPHON_MCP_PROJECT_ID", "homestacks", "dedicated Zitadel project"),
+    ("SIPHON_MCP_CLIENT_IDS", "client, introspector", "cannot also be a public client"),
+])
+def test_runtime_rejects_mixed_identity_configuration(monkeypatch, setting, value, error):
+    for name, default in {
+        "SIPHON_MCP_RESOURCE_URL": SERVER + "/mcp",
+        "SIPHON_ZITADEL_ISSUER": ISSUER,
+        "SIPHON_MCP_PROJECT_ID": "dedicated-mcp",
+        "SIPHON_HOMESTACKS_PROJECT_ID": "homestacks",
+        "SIPHON_INTROSPECTION_CLIENT_ID": "introspector",
+        "SIPHON_MCP_CLIENT_IDS": "client",
+    }.items():
+        monkeypatch.setenv(name, default)
+    monkeypatch.setenv(setting, value)
+    with pytest.raises(ValueError, match=error):
+        configured_app()
+
+
+@pytest.mark.parametrize("status,body,expected", [
+    (200, {"version": "2026.12.14", "yt-dlp": "2026.12.14"}, 200),
+    (200, {"unexpected": "login or another service"}, 503),
+    (302, {}, 503),
+    (500, {}, 503),
+])
+def test_internal_probes_use_only_the_fixed_metube_version_endpoint(status, body, expected):
+    identity = IdentityProvider()
+    authorization = OAuthBoundary(
+        ISSUER, "mcp-project", frozenset({"mcp-client"}), identity.introspect, identity.live_role
+    )
+
+    def handle(request):
+        assert request.method == "GET"
+        assert str(request.url) == "http://127.0.0.1:8081/version"
+        assert "authorization" not in request.headers
+        return httpx.Response(status, json=body, headers={"Location": "https://other.example"})
+
+    metube = httpx.AsyncClient(
+        base_url="http://127.0.0.1:8081/", transport=httpx.MockTransport(handle)
+    )
+    jobs = Jobs(metube, ":memory:")
+    app = create_app(jobs, authorization, resource_url=SERVER + "/mcp")
+    try:
+        with TestClient(app, base_url=SERVER) as client:
+            assert client.get("/healthz").status_code == 200
+            readiness = client.get("/readyz", headers=HEADERS)
+            assert readiness.status_code == expected
+            assert readiness.json() == {"status": "ok" if expected == 200 else "unavailable"}
+            client.portal.call(metube.aclose)
+    finally:
+        jobs.close()
+    assert not identity.tokens
 
 
 @pytest.mark.parametrize("claim,value", [

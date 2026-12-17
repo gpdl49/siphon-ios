@@ -10,13 +10,26 @@ on:
     paths:
       - 'server/**'
       - '.github/workflows/siphon-mcp.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the smoke-tested images to GHCR (main only, needs siphon-mcp-publish approval)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
 
 jobs:
   server-tests:
@@ -31,3 +44,193 @@ jobs:
           install: false
       - name: Run server tests
         run: mise exec uv@0.13.15 -- uv run --project server --locked --python 3.12 pytest server/tests
+
+  image:
+    name: image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: siphon-mcp:ci-${{ matrix.arch }}
+      # The MeTube release Homestacks runs; smoke-tested offline, nothing is downloaded.
+      METUBE_IMAGE: ghcr.io/alexta69/metube:2026.12.14@sha256:cc363cb533d73651ccccd03f80dda4458226ae4708eef6bb9e663cbb6c2dfe8e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: |
+          docker build --pull --platform "linux/$ARCH" \
+            --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --tag "$IMAGE" server
+          test "$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}} {{.Config.User}}')" = "linux/$ARCH 65532:65532"
+
+      - name: Smoke test
+        run: |
+          cat > "$RUNNER_TEMP/probe.py" <<'PY'
+          import http.client, json, os, sys, time
+
+          RESOURCE = "https://siphon-mcp.invalid/mcp"
+
+          def request(method, path, body=None, headers=None):
+              connection = http.client.HTTPConnection("127.0.0.1", 8000, timeout=10)
+              connection.request(method, path, body=body,
+                                 headers={"Host": "siphon-mcp.invalid", **(headers or {})})
+              response = connection.getresponse()
+              result = response.status, response.getheader("WWW-Authenticate"), response.read()
+              connection.close()
+              return result
+
+          def wait(path, status, seconds):
+              deadline, last = time.monotonic() + seconds, None
+              while time.monotonic() < deadline:
+                  try:
+                      last = request("GET", path)[0]
+                      if last == status:
+                          return
+                  except OSError as error:
+                      last = error
+                  time.sleep(1)
+              sys.exit(f"{path}: wanted {status}, last saw {last!r}")
+
+          assert (os.getuid(), os.getgid()) == (65532, 65532)
+          try:
+              open("/app/write-test", "w")
+          except OSError:
+              pass
+          else:
+              sys.exit("root filesystem is writable")
+          wait("/healthz", 200, 60)
+          if sys.argv[1] == "isolated":
+              status = request("GET", "/readyz")[0]
+              assert status == 503, status
+              sys.exit(0)
+          assert os.path.exists("/var/lib/siphon-mcp/jobs.sqlite3")
+          wait("/readyz", 200, 180)
+          status, _, body = request("GET", "/.well-known/oauth-protected-resource/mcp")
+          metadata = json.loads(body)
+          assert status == 200 and metadata["resource"] == RESOURCE, (status, metadata)
+          assert metadata["authorization_servers"] == ["https://zitadel.invalid"], metadata
+          initialize = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+              "protocolVersion": "2025-06-18", "capabilities": {},
+              "clientInfo": {"name": "smoke", "version": "0"}}})
+          status, challenge, _ = request("POST", "/mcp", initialize, {
+              "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+          assert status == 401, status
+          assert challenge == ('Bearer resource_metadata="https://siphon-mcp.invalid'
+                               '/.well-known/oauth-protected-resource/mcp"'), challenge
+          PY
+          hardening=(
+            --platform "linux/$ARCH" --read-only --cap-drop ALL
+            --security-opt no-new-privileges --tmpfs '/tmp:rw,noexec,nosuid,size=16m'
+            --env SIPHON_MCP_RESOURCE_URL=https://siphon-mcp.invalid/mcp
+            --env SIPHON_ZITADEL_ISSUER=https://zitadel.invalid
+            --env SIPHON_MCP_PROJECT_ID=smoke-project
+            --env SIPHON_MCP_CLIENT_IDS=smoke-client
+            --env SIPHON_INTROSPECTION_CLIENT_ID=smoke-introspection
+            --env SIPHON_INTROSPECTION_CLIENT_SECRET=smoke-secret
+            --env SIPHON_ZITADEL_ROLE_READER_TOKEN=smoke-token
+            --env SIPHON_ZITADEL_ORG_ID=smoke-org
+            --env SIPHON_HOMESTACKS_PROJECT_ID=smoke-homestacks
+          )
+          docker volume create siphon-smoke-data
+          # MeTube without any network: only its loopback listener exists.
+          docker run --detach --name metube --platform "linux/$ARCH" --network none \
+            --env HOST=127.0.0.1 "$METUBE_IMAGE"
+          # Siphon shares MeTube's network namespace, as in the pod.
+          docker run --detach --name siphon --network container:metube \
+            --volume siphon-smoke-data:/var/lib/siphon-mcp "${hardening[@]}" "$IMAGE"
+          # Siphon without MeTube must stay live but not ready.
+          docker run --detach --name siphon-isolated --network none \
+            --tmpfs '/var/lib/siphon-mcp:rw,uid=65532,gid=65532,mode=0700' "${hardening[@]}" "$IMAGE"
+          docker exec -i siphon python -I - full < "$RUNNER_TEMP/probe.py"
+          docker exec -i siphon-isolated python -I - isolated < "$RUNNER_TEMP/probe.py"
+          test "$(docker inspect siphon --format '{{.State.Running}} {{.RestartCount}}')" = "true 0"
+
+      - name: Container logs
+        if: failure()
+        run: |
+          for name in metube siphon siphon-isolated; do
+            echo "::group::$name"
+            docker logs "$name" 2>&1 || true
+            echo "::endgroup::"
+          done
+
+      - name: Export image
+        if: env.PUBLISH == 'true'
+        run: docker save --output "$RUNNER_TEMP/siphon-mcp-$ARCH.tar" "$IMAGE"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PUBLISH == 'true'
+        with:
+          name: siphon-mcp-${{ matrix.arch }}
+          path: ${{ runner.temp }}/siphon-mcp-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    # Pushes exactly the images smoke-tested above, after environment approval.
+    needs: [server-tests, image]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: siphon-mcp-publish
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REPOSITORY: ghcr.io/gpdl49/siphon-mcp
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: siphon-mcp-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+
+      - name: Push images and multi-arch index
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          declare -A expected
+          for arch in amd64 arm64; do
+            docker load --input "$RUNNER_TEMP/images/siphon-mcp-$arch.tar"
+            test "$(docker image inspect "siphon-mcp:ci-$arch" --format '{{.Os}}/{{.Architecture}}')" = "linux/$arch"
+            docker tag "siphon-mcp:ci-$arch" "$REPOSITORY:sha-$GITHUB_SHA-$arch"
+            docker push "$REPOSITORY:sha-$GITHUB_SHA-$arch"
+            # The pushed reference must be one image manifest, not an index.
+            docker buildx imagetools inspect --raw "$REPOSITORY:sha-$GITHUB_SHA-$arch" \
+              | jq -e '.mediaType == "application/vnd.oci.image.manifest.v1+json" or .mediaType == "application/vnd.docker.distribution.manifest.v2+json"'
+            digest="$(docker image inspect "$REPOSITORY:sha-$GITHUB_SHA-$arch" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+              | sed -n "s|^$REPOSITORY@||p")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            expected[$arch]="$digest"
+          done
+          docker buildx imagetools create --tag "$REPOSITORY:sha-$GITHUB_SHA" \
+            "$REPOSITORY@${expected[amd64]}" "$REPOSITORY@${expected[arm64]}"
+
+          # The index must list exactly these two platform manifests and nothing else.
+          docker buildx imagetools inspect --raw "$REPOSITORY:sha-$GITHUB_SHA" > "$RUNNER_TEMP/index.json"
+          jq . "$RUNNER_TEMP/index.json"
+          actual="$(jq -er '[.manifests[] | "\(.platform.os)/\(.platform.architecture)\(if .platform.architecture == "arm64" and (.platform.variant // "v8") == "v8" then "" else (.platform.variant // "") end) \(.digest)"] | sort | join(",")' "$RUNNER_TEMP/index.json")"
+          want="linux/amd64 ${expected[amd64]},linux/arm64 ${expected[arm64]}"
+          if [[ "$actual" != "$want" ]]; then
+            echo "::error::index has $actual, expected $want"
+            exit 1
+          fi
+          for arch in amd64 arm64; do
+            test "$(docker buildx imagetools inspect "$REPOSITORY@${expected[$arch]}" --format '{{.Image.OS}}/{{.Image.Architecture}}')" = "linux/$arch"
+          done
+          echo "Published $REPOSITORY:sha-$GITHUB_SHA ($want)" >> "$GITHUB_STEP_SUMMARY"

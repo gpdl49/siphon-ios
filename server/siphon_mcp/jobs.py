@@ -25,6 +25,7 @@ MeTube also uses the prefix in the downloaded file's name.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -161,6 +162,19 @@ class Jobs:
 
     def close(self) -> None:
         self._db.close()
+
+    async def metube_reachable(self) -> bool:
+        """Check the private endpoint without reading the shared queue."""
+        try:
+            async with asyncio.timeout(2):
+                version = await self._request("GET", "version", 4096)
+        except (_NotSent, _Ambiguous, TimeoutError):
+            return False
+        return (
+            isinstance(version, dict)
+            and isinstance(version.get("version"), str)
+            and isinstance(version.get("yt-dlp"), str)
+        )
 
     def _sql(self, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
         try:

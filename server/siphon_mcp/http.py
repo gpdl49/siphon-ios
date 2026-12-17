@@ -74,6 +74,19 @@ def create_app(
             "bearer_methods_supported": ["header"],
         })
 
+    @mcp.custom_route("/healthz", methods=["GET"])
+    async def health(_: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+    @mcp.custom_route("/readyz", methods=["GET"])
+    async def ready(_: Request) -> JSONResponse:
+        reachable = await jobs.metube_reachable()
+        return JSONResponse(
+            {"status": "ok" if reachable else "unavailable"},
+            status_code=200 if reachable else 503,
+            headers={"Cache-Control": "no-store"},
+        )
+
     app = mcp.streamable_http_app()
 
     async def authenticated_app(scope: Scope, receive: Receive, send: Send) -> None:

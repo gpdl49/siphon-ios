@@ -1,0 +1,7 @@
+# Allowlist: only the locked project and its package enter the build context.
+*
+!pyproject.toml
+!uv.lock
+!siphon_mcp/
+**/__pycache__
+**/*.pyc
