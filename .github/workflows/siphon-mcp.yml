@@ -222,8 +222,10 @@ jobs:
             "$REPOSITORY@${expected[amd64]}" "$REPOSITORY@${expected[arm64]}"
 
           # The index must list exactly these two platform manifests and nothing else.
-          docker buildx imagetools inspect --raw "$REPOSITORY:sha-$GITHUB_SHA" > "$RUNNER_TEMP/index.json"
+          docker buildx imagetools inspect "$REPOSITORY:sha-$GITHUB_SHA" --format '{{json .Manifest}}' > "$RUNNER_TEMP/index.json"
+          index_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/index.json")"
           jq . "$RUNNER_TEMP/index.json"
+          jq -e '.mediaType == "application/vnd.oci.image.index.v1+json" or .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json"' "$RUNNER_TEMP/index.json"
           actual="$(jq -er '[.manifests[] | "\(.platform.os)/\(.platform.architecture)\(if .platform.architecture == "arm64" and (.platform.variant // "v8") == "v8" then "" else (.platform.variant // "") end) \(.digest)"] | sort | join(",")' "$RUNNER_TEMP/index.json")"
           want="linux/amd64 ${expected[amd64]},linux/arm64 ${expected[arm64]}"
           if [[ "$actual" != "$want" ]]; then
@@ -233,4 +235,10 @@ jobs:
           for arch in amd64 arm64; do
             test "$(docker buildx imagetools inspect "$REPOSITORY@${expected[$arch]}" --format '{{.Image.OS}}/{{.Image.Architecture}}')" = "linux/$arch"
           done
-          echo "Published $REPOSITORY:sha-$GITHUB_SHA ($want)" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Published \`$REPOSITORY:sha-$GITHUB_SHA\`"
+            echo
+            echo "- Index: \`$REPOSITORY@$index_digest\`"
+            echo "- linux/amd64: \`${expected[amd64]}\`"
+            echo "- linux/arm64: \`${expected[arm64]}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
