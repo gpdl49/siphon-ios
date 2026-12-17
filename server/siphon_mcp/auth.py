@@ -1,4 +1,4 @@
-"""OAuth resource-server policy. The live Zitadel integration supplies the role check."""
+"""OAuth resource-server policy using a fresh Zitadel introspection per request."""
 
 import base64
 import time
@@ -28,7 +28,6 @@ class AuthorizationUnavailable(Exception):
 
 
 Introspect = Callable[[str], Awaitable[Mapping[str, object]]]
-LiveRoleCheck = Callable[[Caller], Awaitable[bool]]
 
 
 def https_url(value: str):
@@ -81,13 +80,29 @@ class OAuthBoundary:
     issuer: str
     audience: str
     client_ids: frozenset[str]
+    introspection_client_id: str
+    role_project_id: str
+    organization_id: str
     introspect: Introspect
-    has_live_role: LiveRoleCheck
 
     def __post_init__(self):
         https_url(self.issuer)
-        if not self.audience or not self.client_ids or "" in self.client_ids:
-            raise ValueError("An MCP audience and a nonempty client allowlist are required")
+        if not all((self.audience, self.introspection_client_id, self.role_project_id, self.organization_id)):
+            raise ValueError("MCP and role project IDs, introspector client ID, and organization ID are required")
+        if not self.client_ids or "" in self.client_ids:
+            raise ValueError("A nonempty client allowlist is required")
+        if self.audience == self.role_project_id or self.audience == self.introspection_client_id:
+            raise ValueError("The MCP audience must be a dedicated Zitadel project")
+        if self.introspection_client_id in self.client_ids:
+            raise ValueError("The introspection application cannot also be a public client")
+
+    @property
+    def supported_scopes(self) -> list[str]:
+        return [
+            "openid",
+            "offline_access",
+            f"urn:zitadel:iam:org:project:id:{self.introspection_client_id}:aud",
+        ]
 
     async def authorize(self, token: str) -> Caller:
         claims = await self.introspect(token)
@@ -105,113 +120,23 @@ class OAuthBoundary:
             or not subject.strip()
             or not isinstance(client_id, str)
             or client_id not in self.client_ids
-            or not (
-                audience == self.audience
-                or isinstance(audience, list) and self.audience in audience
-            )
+            or "act" in claims
+            or not isinstance(audience, list)
+            or self.audience not in audience
+            or self.introspection_client_id not in audience
+            or self.role_project_id in audience
             or type(expiry) is not int
             or expiry <= now
             or type(not_before) is not int
             or not_before > now
         ):
             raise InvalidToken
-        caller = Caller(self.issuer, subject)
-        if await self.has_live_role(caller) is not True:
+
+        # Inspect through the API app in the existing Homestacks project.
+        # Zitadel recomputes its project role map for each active access token.
+        roles = claims.get(f"urn:zitadel:iam:org:project:{self.role_project_id}:roles")
+        organizations = roles.get("siphon") if isinstance(roles, dict) else None
+        domain = organizations.get(self.organization_id) if isinstance(organizations, dict) else None
+        if not isinstance(domain, str) or not domain:
             raise RoleDenied
-        if expiry <= time.time():
-            raise InvalidToken
-        return caller
-
-
-class ZitadelSiphonRole:
-    """Check the current active-human state and Homestacks project grants."""
-
-    def __init__(
-        self,
-        issuer: str,
-        client: httpx.AsyncClient,
-        reader_token: str,
-        organization_id: str,
-        project_id: str,
-    ):
-        https_url(issuer)
-        if not reader_token or not organization_id or not project_id:
-            raise ValueError("A role reader credential, organization, and project are required")
-        self.issuer = issuer
-        self.client = client
-        self.organization_id = organization_id
-        self.project_id = project_id
-        self.headers = {
-            "Authorization": f"Bearer {reader_token}",
-            "x-zitadel-orgid": organization_id,
-            "Accept": "application/json",
-        }
-
-    async def __call__(self, caller: Caller) -> bool:
-        if caller.issuer != self.issuer or not caller.subject.isascii() or not caller.subject.isdecimal():
-            return False
-        user = await self._request("GET", f"/v2/users/{caller.subject}")
-        if user is None:
-            return False
-        profile = user.get("user")
-        if not isinstance(profile, dict):
-            raise AuthorizationUnavailable
-        if (
-            profile.get("userId") != caller.subject
-            or profile.get("state") != "USER_STATE_ACTIVE"
-            or not isinstance(profile.get("human"), dict)
-        ):
-            return False
-
-        path = "/management/v1/users/grants/_search"
-        page_size = 100
-        for offset in range(0, 10_000, page_size):
-            page = await self._request("POST", path, json={
-                "query": {"offset": str(offset), "limit": page_size, "asc": True},
-                "queries": [
-                    {"userIdQuery": {"userId": caller.subject}},
-                    {"projectIdQuery": {"projectId": self.project_id}},
-                ],
-            })
-            grants = page.get("result", []) if page is not None else None
-            if not isinstance(grants, list):
-                raise AuthorizationUnavailable
-            if any(self._has_siphon(grant, caller.subject) for grant in grants):
-                return True
-            if len(grants) < page_size:
-                return False
-        raise AuthorizationUnavailable
-
-    def _has_siphon(self, grant: object, subject: str) -> bool:
-        if not isinstance(grant, dict):
-            return False
-        details = grant.get("details")
-        roles = grant.get("roleKeys")
-        return (
-            grant.get("userId") == subject
-            and grant.get("projectId") == self.project_id
-            and grant.get("state") == "USER_GRANT_STATE_ACTIVE"
-            and isinstance(details, dict)
-            and details.get("resourceOwner") == self.organization_id
-            and isinstance(roles, list)
-            and "siphon" in roles
-        )
-
-    async def _request(self, method: str, path: str, **kwargs) -> dict | None:
-        try:
-            response = await self.client.request(
-                method,
-                self.issuer.rstrip("/") + path,
-                headers=self.headers,
-                follow_redirects=False,
-                **kwargs,
-            )
-            if method == "GET" and response.status_code == 404:
-                return None
-            response.raise_for_status()
-            body = response.json()
-        except (httpx.HTTPError, ValueError, RecursionError) as error:
-            raise AuthorizationUnavailable from error
-        if not isinstance(body, dict):
-            raise AuthorizationUnavailable
-        return body
+        return Caller(self.issuer, subject)

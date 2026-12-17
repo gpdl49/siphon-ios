@@ -43,21 +43,29 @@ Recheck the add and history contract when Homestacks updates MeTube.
 
 The public resource URL is fixed in configuration. A missing or unusable
 bearer token gets HTTP 401 with a `WWW-Authenticate` challenge linking to
-`/.well-known/oauth-protected-resource/mcp`. The resource metadata gives the
-configured Zitadel issuer. Clients use per-human authorization code with
-S256 PKCE and pre-registered public client IDs and redirect URIs. The
-Zitadel v4.19.2 shared proof verified confidential introspection of access
-tokens and showed that Zitadel accepts a resource URI without using it as
-the token audience. The MCP adapter requires both its dedicated Zitadel
-project ID in the introspected audience and an allowlisted client ID.
-It verifies the issuer, subject, token type, and validity window. The
-existing Siphon iOS ID token is rejected by this authorization path.
+`/.well-known/oauth-protected-resource/mcp`. The resource metadata
+advertises Zitadel and the scopes for pre-registered public clients using
+per-human authorization code with S256 PKCE.
 
-Every MCP request checks current active-human state and the Homestacks
-`siphon` grant via the Zitadel API. Denials get HTTP 403 and a failed
-authorization dependency gets HTTP 503. MCP request arguments, forwarded
-identity headers, and token group claims cannot supply ownership or roles.
-This server has no dynamic client registration endpoint.
+Zitadel v4.19.2 ignores the authorization resource URI when it derives
+token audience. Use a dedicated Siphon MCP project for public clients and
+a separate confidential Basic introspection API app in the existing
+Homestacks project. The client requests `openid offline_access` and
+`urn:zitadel:iam:org:project:id:<introspection-client-id>:aud`. The active
+opaque access token must have both the dedicated MCP project and that
+exact API client ID in `aud`. Its issuing client must be allowlisted.
+The server also verifies issuer, subject, token type, and validity window,
+and rejects delegated actors, tokens targeting the full Homestacks
+project, and native iOS ID tokens.
+
+The adapter introspects on every MCP request and requires `siphon` for
+the configured organization in
+`urn:zitadel:iam:org:project:<homestacks-project-id>:roles`. The
+disposable Zitadel proof showed that removing the Homestacks grant removes
+the role from the next response for a previously issued token and that
+deactivating the human makes the token inactive. Role denial gets HTTP
+403. Introspection failures get HTTP 503. The resource server takes
+identity and role solely from the introspection response.
 
 ## Local checks
 
@@ -95,8 +103,8 @@ no cluster credentials or deployment step.
 
 Stage Siphon after the Wardrobe pilot. The previous two-user disposable
 Zitadel proof established the token contract. The production application
-registrations, scoped credential, and selected client's login still need
-to be verified in the rollout environment.
+registrations and selected client's login still need to be verified
+in the rollout environment.
 
 Centerpoint's `centerpoint` node is amd64 and has the ZFS pool used by the
 current Siphon PVC. The `centerpoint-pi5` worker is arm64 and does not host
@@ -112,7 +120,7 @@ Paths in this table are relative to
 | Manifest | Change after the Wardrobe pilot |
 | --- | --- |
 | `install/02b-pvc-mcp-jobs.yaml` and `install/kustomization.yaml` | Add the `siphon-mcp-jobs` PVC, 1 GiB `ReadWriteOnce` on `openebs-zfs`, and include it. SQLite creates its WAL beside the database and needs a writable directory on local storage. |
-| `install/03-deployment.yaml` | Add `siphon-mcp` to the existing single-replica `Recreate` Deployment. Bind the adapter to `0.0.0.0:8000` as named port `mcp` and mount only its PVC at `/var/lib/siphon-mcp`. Initialize ownership for UID/GID 65532 on that mount alone, with mode 0700. Run the adapter with a read-only root filesystem, no added capabilities and privilege escalation disabled. Use the Siphon MCP Secrets below and add them to the Reloader annotation. |
+| `install/03-deployment.yaml` | Add `siphon-mcp` to the existing single-replica `Recreate` Deployment. Bind the adapter to `0.0.0.0:8000` as named port `mcp` and mount only its PVC at `/var/lib/siphon-mcp`. Initialize ownership for UID/GID 65532 on that mount alone, with mode 0700. Run the adapter with a read-only root filesystem, no added capabilities and privilege escalation disabled. Bind the `siphon-mcp-zitadel` Secret below and add it to the Reloader annotation. |
 | `install/04b-service-mcp.yaml` and `install/kustomization.yaml` | Include a separate ClusterIP Service named `siphon-mcp`, selecting the `siphon` pod and mapping TCP 8000 to `mcp`. The current Service on 4180 serves the web and iOS clients. |
 | `install/05-network-policies.yaml` | Extend staged gateway ingress to TCP 8000. Keep DNS and HTTPS egress to the fixed Zitadel issuer. Verify the allow and deny paths once policy enforcement is available. |
 | `routing/02-httproute-siphon-mcp.yaml` and `routing/kustomization.yaml` | Add and include the route only after the private checks below. Use the existing `centerpoint-gateway` HTTPS wildcard listener for `siphon-mcp.vidur.xyz`. Confirm this hostname resolves to the gateway. Match `Exact` paths `/mcp` and `/.well-known/oauth-protected-resource/mcp` to `siphon-mcp:8000`, preserving the external Host and bearer header. Set `SIPHON_MCP_RESOURCE_URL=https://siphon-mcp.vidur.xyz/mcp`. Give the MCP rule a 90 s request timeout for MeTube extraction, the subsequent history lookup, and identity checks. The existing web and iOS hostname continues through oauth2-proxy. |
@@ -139,17 +147,24 @@ probe paths out of the Gateway route.
 
 Use the Sinkhole provisioning tree
 [`crossplane-system/zitadel-apps`](https://github.com/gpdl49/homestacks/tree/002e86f43904ea7c4a383d0d9da8ecee9ec00864/clusters/sinkhole/crossplane-system/zitadel-apps)
-for the dedicated Siphon MCP audience project, public PKCE clients and
-confidential introspection application. Keep the existing Siphon role
-definition in `56-roles-siphon.yaml`. Deliver `project_id`, `oidc_client_id`,
-`introspection_client_id`, and `introspection_client_secret` keys in
-`siphon-mcp-zitadel` and the dedicated reader's `token` key in
-`siphon-mcp-role-reader`. If the credentials are provisioned in Sinkhole,
-add dedicated PushSecrets under
-[`external-secrets-system/push`](https://github.com/gpdl49/homestacks/tree/002e86f43904ea7c4a383d0d9da8ecee9ec00864/clusters/sinkhole/external-secrets-system/push),
-include them in its kustomization, and reuse
-`stores/secretstore-centerpoint-siphon-system.yaml` to deliver them to
-Centerpoint. Bind only the MCP container to these Secrets.
+for the `siphon-mcp` project and pre-registered public PKCE applications.
+Capture the selected client's exact redirect URI and verify authorization
+code, S256 and refresh before adding it to the allowlist. Register
+`siphon-mcp-api` as a Basic-auth API application in the existing Homestacks
+project. Keep the existing role definition and user grants from
+`56-roles-siphon.yaml`. The introspection app placement and its client-ID
+audience scope allow Zitadel to read those grants live with no role
+duplication or management PAT.
+
+Deliver `project_id`, `oidc_client_id`, `introspection_client_id`, and
+`introspection_client_secret` keys in `siphon-mcp-zitadel`. Add
+`pushsecret-centerpoint-siphon-mcp-zitadel.yaml` to
+[`external-secrets-system/push`](https://github.com/gpdl49/homestacks/tree/002e86f43904ea7c4a383d0d9da8ecee9ec00864/clusters/sinkhole/external-secrets-system/push)
+and its kustomization after the Sinkhole source Secret is ready. Reuse
+`stores/secretstore-centerpoint-siphon-system.yaml` for the Centerpoint
+destination. Bind only the MCP container to this Secret. Source the
+Homestacks project and organization IDs from the existing Zitadel
+configuration.
 
 Before adding the route, confirm image pull by digest, database creation
 on the new PVC, loopback readiness, metadata discovery, and the missing
@@ -164,9 +179,8 @@ video submission.
 | `SIPHON_ZITADEL_ISSUER` | Exact token issuer, expected to be `https://z.vidur.xyz` |
 | `SIPHON_MCP_PROJECT_ID` | Dedicated Siphon MCP Zitadel project ID |
 | `SIPHON_MCP_CLIENT_IDS` | Comma-separated allowlist of registered public OAuth client IDs |
-| `SIPHON_INTROSPECTION_CLIENT_ID` | Confidential API app client ID within the MCP project |
+| `SIPHON_INTROSPECTION_CLIENT_ID` | Confidential API app client ID within the existing Homestacks project |
 | `SIPHON_INTROSPECTION_CLIENT_SECRET` | Confidential API app secret |
-| `SIPHON_ZITADEL_ROLE_READER_TOKEN` | Bearer credential for user and grant reads |
 | `SIPHON_ZITADEL_ORG_ID` | Organization that owns the Homestacks project and `siphon` grants |
 | `SIPHON_HOMESTACKS_PROJECT_ID` | Existing project that defines the `siphon` role |
 | `SIPHON_MCP_DATABASE` | Private, writable SQLite path. The image defaults to `/var/lib/siphon-mcp/jobs.sqlite3`. |

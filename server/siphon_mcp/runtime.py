@@ -5,7 +5,7 @@ import os
 import httpx
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .auth import OAuthBoundary, ZitadelIntrospection, ZitadelSiphonRole
+from .auth import OAuthBoundary, ZitadelIntrospection
 from .http import create_app
 from .jobs import Jobs
 
@@ -19,10 +19,6 @@ def configured_app() -> ASGIApp:
     client_ids = frozenset(
         client_id.strip() for client_id in os.environ["SIPHON_MCP_CLIENT_IDS"].split(",")
     )
-    if audience == homestacks_project:
-        raise ValueError("The MCP audience must be a dedicated Zitadel project")
-    if introspection_client_id in client_ids:
-        raise ValueError("The introspection application cannot also be a public client")
 
     identity = httpx.AsyncClient(timeout=5, trust_env=False)
     metube = httpx.AsyncClient(
@@ -34,18 +30,14 @@ def configured_app() -> ASGIApp:
         issuer=issuer,
         audience=audience,
         client_ids=client_ids,
+        introspection_client_id=introspection_client_id,
+        role_project_id=homestacks_project,
+        organization_id=os.environ["SIPHON_ZITADEL_ORG_ID"],
         introspect=ZitadelIntrospection(
             issuer,
             identity,
             introspection_client_id,
             os.environ["SIPHON_INTROSPECTION_CLIENT_SECRET"],
-        ),
-        has_live_role=ZitadelSiphonRole(
-            issuer,
-            identity,
-            os.environ["SIPHON_ZITADEL_ROLE_READER_TOKEN"],
-            os.environ["SIPHON_ZITADEL_ORG_ID"],
-            homestacks_project,
         ),
     )
     jobs = Jobs(metube, os.environ["SIPHON_MCP_DATABASE"])

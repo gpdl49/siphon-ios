@@ -72,6 +72,7 @@ def create_app(
             "resource": resource_url,
             "authorization_servers": [authorization.issuer],
             "bearer_methods_supported": ["header"],
+            "scopes_supported": authorization.supported_scopes,
         })
 
     @mcp.custom_route("/healthz", methods=["GET"])

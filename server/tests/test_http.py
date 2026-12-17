@@ -1,4 +1,3 @@
-import json
 import time
 
 import httpx
@@ -7,10 +6,8 @@ from starlette.testclient import TestClient
 
 from siphon_mcp.auth import (
     AuthorizationUnavailable,
-    Caller,
     OAuthBoundary,
     ZitadelIntrospection,
-    ZitadelSiphonRole,
 )
 from siphon_mcp.http import create_app
 from siphon_mcp.jobs import Jobs
@@ -18,6 +15,7 @@ from siphon_mcp.runtime import configured_app
 
 ISSUER = "https://issuer.example"
 SERVER = "https://siphon.example"
+ROLE_CLAIM = "urn:zitadel:iam:org:project:homestacks:roles"
 HEADERS = {
     "Accept": "application/json, text/event-stream",
     "MCP-Protocol-Version": "2025-11-25",
@@ -46,31 +44,36 @@ class IdentityProvider:
             "client_id": "mcp-client",
             "iss": ISSUER,
             "sub": "human",
-            "aud": ["mcp-project"],
+            "aud": ["mcp-project", "introspector"],
+            ROLE_CLAIM: {"siphon": {"trusted-org": "homestacks.example"}},
             "exp": int(time.time()) + 120,
         }
-        self.allowed = True
-        self.role_checks = []
+        self.unavailable = False
         self.tokens = []
 
     async def introspect(self, token):
         self.tokens.append(token)
+        if self.unavailable:
+            raise AuthorizationUnavailable
         return self.claims
 
-    async def live_role(self, caller):
-        self.role_checks.append(caller)
-        if self.allowed is None:
-            raise AuthorizationUnavailable
-        return self.allowed
+    def boundary(self):
+        return OAuthBoundary(
+            issuer=ISSUER,
+            audience="mcp-project",
+            client_ids=frozenset({"mcp-client"}),
+            introspection_client_id="introspector",
+            role_project_id="homestacks",
+            organization_id="trusted-org",
+            introspect=self.introspect,
+        )
 
 
 @pytest.fixture
 def server():
     identity = IdentityProvider()
     jobs = RecordingJobs()
-    authorization = OAuthBoundary(
-        ISSUER, "mcp-project", frozenset({"mcp-client"}), identity.introspect, identity.live_role
-    )
+    authorization = identity.boundary()
     app = create_app(jobs, authorization, resource_url=SERVER + "/mcp")
     with TestClient(app, base_url=SERVER) as client:
         yield client, identity, jobs
@@ -97,6 +100,7 @@ def test_metadata_and_bearer_challenge(server):
         "resource": SERVER + "/mcp",
         "authorization_servers": [ISSUER],
         "bearer_methods_supported": ["header"],
+        "scopes_supported": ["openid", "offline_access", "urn:zitadel:iam:org:project:id:introspector:aud"],
     }
     assert not identity.tokens
     assert not jobs.calls
@@ -113,6 +117,8 @@ def test_runtime_rejects_mixed_identity_configuration(monkeypatch, setting, valu
         "SIPHON_MCP_PROJECT_ID": "dedicated-mcp",
         "SIPHON_HOMESTACKS_PROJECT_ID": "homestacks",
         "SIPHON_INTROSPECTION_CLIENT_ID": "introspector",
+        "SIPHON_INTROSPECTION_CLIENT_SECRET": "fixture-secret",
+        "SIPHON_ZITADEL_ORG_ID": "trusted-org",
         "SIPHON_MCP_CLIENT_IDS": "client",
     }.items():
         monkeypatch.setenv(name, default)
@@ -129,9 +135,7 @@ def test_runtime_rejects_mixed_identity_configuration(monkeypatch, setting, valu
 ])
 def test_internal_probes_use_only_the_fixed_metube_version_endpoint(status, body, expected):
     identity = IdentityProvider()
-    authorization = OAuthBoundary(
-        ISSUER, "mcp-project", frozenset({"mcp-client"}), identity.introspect, identity.live_role
-    )
+    authorization = identity.boundary()
 
     def handle(request):
         assert request.method == "GET"
@@ -158,7 +162,11 @@ def test_internal_probes_use_only_the_fixed_metube_version_endpoint(status, body
 
 @pytest.mark.parametrize("claim,value", [
     ("active", False),
-    ("aud", ["other-project"]),
+    ("aud", ["other-project", "introspector"]),
+    ("aud", ["mcp-project"]),
+    ("aud", ["mcp-project", "introspector", "homestacks"]),
+    ("act", {"sub": "delegated-actor"}),
+    ("act", None),
     ("client_id", "native-ios"),
     ("client_id", ["mcp-client"]),
     ("iss", ISSUER + "/"),
@@ -175,7 +183,6 @@ def test_invalid_tokens_always_challenged(server, claim, value):
     response = rpc(client, "tools/list")
     assert response.status_code == 401
     assert 'error="invalid_token"' in response.headers["www-authenticate"]
-    assert not identity.role_checks
     assert not jobs.calls
 
 
@@ -226,13 +233,13 @@ def test_role_is_checked_again_before_tool_execution(server):
         "job_id": "private", "status": "queued",
     }
     assert jobs.calls == [("status", ISSUER, "human", "private")]
-    identity.allowed = False
+    del identity.claims[ROLE_CLAIM]
     identity.claims["groups"] = ["siphon"]
     assert rpc(client, "tools/call", args).status_code == 403
-    identity.allowed = None
+    identity.unavailable = True
     assert rpc(client, "tools/call", args).status_code == 503
     assert len(jobs.calls) == 1
-    assert identity.role_checks == [Caller(ISSUER, "human")] * 5
+    assert identity.tokens == ["access-token"] * 5
 
 
 @pytest.mark.parametrize("status,body", [(200, {"active": False}), (302, {}), (401, {}), (200, [])])
@@ -253,45 +260,18 @@ async def test_zitadel_introspection_uses_fixed_endpoint(status, body):
                 await introspect("token")
 
 
-async def test_live_role_checks_the_human_and_exact_grant_on_every_request():
-    active_human = True
-    grants = [{
-        "userId": "123",
-        "projectId": "homestacks",
-        "state": "USER_GRANT_STATE_ACTIVE",
-        "details": {"resourceOwner": "org"},
-        "roleKeys": ["siphon"],
-    }]
-    calls = []
-
-    async def handle(request):
-        calls.append(request.url.path)
-        assert request.headers["authorization"] == "Bearer reader"
-        assert request.headers["x-zitadel-orgid"] == "org"
-        if request.url.path == "/v2/users/123":
-            return httpx.Response(200, json={"user": {
-                "userId": "123",
-                "state": "USER_STATE_ACTIVE",
-                "human" if active_human else "machine": {},
-            }})
-        assert request.url.path == "/management/v1/users/grants/_search"
-        assert request.method == "POST"
-        assert json.loads(request.content)["queries"] == [
-            {"userIdQuery": {"userId": "123"}},
-            {"projectIdQuery": {"projectId": "homestacks"}},
-        ]
-        return httpx.Response(200, json={"result": grants})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-        role = ZitadelSiphonRole(ISSUER, client, "reader", "org", "homestacks")
-        caller = Caller(ISSUER, "123")
-        assert await role(caller)
-        grants[0]["details"] = {"resourceOwner": "another-org"}
-        assert not await role(caller)
-        grants[0]["details"] = {"resourceOwner": "org"}
-        grants[0]["roleKeys"] = ["unrelated"]
-        assert not await role(caller)
-        active_human = False
-        assert not await role(caller)
-        assert calls.count("/v2/users/123") == 4
-        assert calls.count("/management/v1/users/grants/_search") == 3
+@pytest.mark.parametrize("roles", [
+    {"siphon": {"other-org": "homestacks.example"}},
+    {"other-role": {"trusted-org": "homestacks.example"}},
+    {"siphon": ["trusted-org"]},
+    {"siphon": {"trusted-org": None}},
+    ["siphon"],
+])
+def test_role_requires_the_exact_project_role_and_organization(server, roles):
+    client, identity, jobs = server
+    identity.claims[ROLE_CLAIM] = roles
+    identity.claims["urn:zitadel:iam:org:project:other:roles"] = {
+        "siphon": {"trusted-org": "homestacks.example"}
+    }
+    assert rpc(client, "tools/list").status_code == 403
+    assert not jobs.calls
