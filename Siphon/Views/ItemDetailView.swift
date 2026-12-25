@@ -8,6 +8,8 @@ struct ItemDetailView: View {
     @Environment(DownloadManager.self) private var downloads
     @Environment(\.dismiss) private var dismiss
 
+    @State private var clipSource: ClipSource?
+    @State private var openingClip = false
     @State private var playerSource: PlayerSource?
     @State private var confirmingRemove = false
     @State private var errorMessage: String?
@@ -27,6 +29,9 @@ struct ItemDetailView: View {
         .navigationTitle("Details")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { lastItem = model.queue.item(withKey: itemKey) }
+        .fullScreenCover(item: $clipSource) { source in
+            ClipEditorView(source: source)
+        }
         .fullScreenCover(item: $playerSource) { source in
             PlayerView(source: source)
         }
@@ -59,6 +64,21 @@ struct ItemDetailView: View {
             if item.isFinished {
                 Section {
                     Button("Play", systemImage: "play.fill") { Task { await play(item, localURL: localURL) } }
+
+                    if item.isVideo {
+                        Button("Create Clip", systemImage: "scissors") {
+                            openingClip = true
+                            Task {
+                                defer { openingClip = false }
+                                do {
+                                    clipSource = try await ClipSource(item: item, localURL: localURL, client: model.client)
+                                } catch {
+                                    errorMessage = model.handle(error)
+                                }
+                            }
+                        }
+                        .disabled(openingClip)
+                    }
 
                     if let localURL {
                         Label("Saved on this phone", systemImage: "checkmark.circle.fill")

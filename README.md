@@ -10,6 +10,35 @@ share them, or remove them from the server.
 SwiftUI, iOS 18+, Swift 6 with strict concurrency, and no third-party
 dependencies.
 
+## Create a clip in Siphon 1.1
+
+Open a finished video and tap **Create Clip**. For the widest playback
+support choose **iOS Compatible** when downloading. If you share a YouTube
+link with a start time, the editor remembers that position on this device.
+Trim the selection, preview it on repeat, and choose a format.
+
+| Format | Output |
+| --- | --- |
+| Video | MP4 with the original sound when present |
+| Silent MP4 | Muted video for sharing as a reaction. The receiving app controls looping. |
+| GIF | Animated GIF that loops indefinitely, up to 30 seconds |
+| Audio | M4A from the selected audio track |
+
+Clips can be up to five minutes long, with a shorter limit for GIFs. Keep
+the original framing or center-crop to square, portrait or landscape.
+For visual exports, add timed text, import available WebVTT subtitles from
+the server, or generate editable captions with on-device speech recognition
+where the device and language support it. Caption times refer to the full
+video. Text is burned into the exported frames. The original file is unchanged.
+
+Saved videos can be edited locally. For videos still on the server, the
+editor streams the preview and requests a cut from the optional
+[clip service](clip-server/README.md) behind the same Siphon sign-in.
+The server needs the completed MeTube download. Only the selection is
+returned for export. If the service is unavailable, use **Save to phone**
+and reopen **Create Clip**. Subtitle import requires a matching server-side
+WebVTT file. Siphon does not fetch captions directly from YouTube.
+
 ## How it fits together
 
 ```
@@ -72,8 +101,9 @@ submission and per-user job status over Streamable HTTP.
   extension still has the default server URL from its Info.plist
   (`SiphonDefaultServerURL`).
 - **Shared links are cleaned.** For YouTube links, Siphon drops the `t`, `si`
-  and `feature` parameters and the fragment, and keeps `v` and `list`. A `t=`
-  would make MeTube download a clip. Links from other sites are sent unchanged.
+  and `feature` parameters and the fragment, and keeps `v` and `list`. The app and extension
+  keep up to 128 recent timestamp hints in the App Group. A `t=` sent to
+  MeTube would change the download itself. Links from other sites are sent unchanged.
 - **Polling.** `/history` is fetched every 2 s while something is active on
   the server and every 10 s otherwise, and only while the app is in the
   foreground.

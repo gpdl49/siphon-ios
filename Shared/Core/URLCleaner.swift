@@ -51,8 +51,13 @@ enum URLCleaner {
 
     /// Accepts a bare URL or text containing one; returns the cleaned URL.
     static func prepare(_ input: String) -> URL? {
+        extract(input).map(clean)
+    }
+
+    /// Finds the original web URL so callers can read metadata before cleaning.
+    static func extract(_ input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed), isWebURL(url) { return clean(url) }
-        return firstURL(in: trimmed).map(clean)
+        if let url = URL(string: trimmed), isWebURL(url) { return url }
+        return firstURL(in: trimmed)
     }
 }

@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// `public.url`, plain text with the link inside, an attributed string, or raw
 /// data (UTF-8 or a property list). `NSItemProvider.loadObject(ofClass:
 /// URL.self)` only copes with the first, so the extension loads each raw item
-/// and runs it through `url(from:)`.
+/// and runs it through `originalURL(from:)`.
 enum SharedLinkExtractor {
     /// Type identifiers worth loading, most specific first.
     static func candidateTypes(_ registered: [String]) -> [String] {
@@ -22,23 +22,28 @@ enum SharedLinkExtractor {
 
     /// A cleaned web link from one item, or nil. File URLs are ignored.
     static func url(from item: Any?) -> URL? {
+        originalURL(from: item).map(URLCleaner.clean)
+    }
+
+    /// The web link with all of its share metadata still intact.
+    static func originalURL(from item: Any?) -> URL? {
         switch item {
         case let url as URL:
-            if URLCleaner.isWebURL(url) { return URLCleaner.clean(url) }
-            return url.isFileURL ? nil : URLCleaner.prepare(url.absoluteString)
+            if URLCleaner.isWebURL(url) { return url }
+            return url.isFileURL ? nil : URLCleaner.extract(url.absoluteString)
         case let string as String:
-            return URLCleaner.prepare(string)
+            return URLCleaner.extract(string)
         case let attributed as NSAttributedString:
-            return URLCleaner.prepare(attributed.string)
+            return URLCleaner.extract(attributed.string)
         case let data as Data:
             if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
-               let url = url(from: plist) {
+               let url = originalURL(from: plist) {
                 return url
             }
-            if let string = String(data: data, encoding: .utf8) { return URLCleaner.prepare(string) }
+            if let string = String(data: data, encoding: .utf8) { return URLCleaner.extract(string) }
             return nil
         case let array as [Any]:
-            return array.lazy.compactMap { url(from: $0) }.first
+            return array.lazy.compactMap { originalURL(from: $0) }.first
         default:
             return nil
         }

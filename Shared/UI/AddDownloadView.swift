@@ -38,7 +38,7 @@ struct AddDownloadView: View {
                     // glass circle around toolbar items, which clashes with
                     // PasteButton's own filled background.
                     PasteButton(payloadType: String.self) { strings in
-                        if let url = strings.lazy.compactMap(URLCleaner.prepare).first {
+                        if let url = strings.lazy.compactMap(URLCleaner.extract).first {
                             urlText = url.absoluteString
                         }
                     }
@@ -107,7 +107,8 @@ struct AddDownloadView: View {
     }
 
     private func submit() async {
-        guard let url = preparedURL else { return }
+        guard let originalURL = URLCleaner.extract(urlText) else { return }
+        let url = URLCleaner.clean(originalURL)
         guard let server = settings.serverURL else {
             phase = .failure(SiphonError.invalidServerURL.localizedDescription)
             return
@@ -116,6 +117,7 @@ struct AddDownloadView: View {
         let client = MeTubeClient(baseURL: server, auth: auth)
         do {
             let outcome = try await client.add(preferences.addRequest(url: url))
+            ClipTimestamp.remember(from: originalURL)
             settings.preferences = preferences
             switch outcome {
             case .added: phase = .success("Added to the queue.")

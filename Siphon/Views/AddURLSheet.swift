@@ -32,9 +32,9 @@ struct AddURLSheet: View {
             guard !prefilled else { return }
             prefilled = true
             if UIPasteboard.general.hasURLs, let url = UIPasteboard.general.url, URLCleaner.isWebURL(url) {
-                urlText = URLCleaner.clean(url).absoluteString
+                urlText = url.absoluteString
             } else if UIPasteboard.general.hasStrings, let text = UIPasteboard.general.string,
-                      let url = URLCleaner.prepare(text) {
+                      let url = URLCleaner.extract(text) {
                 urlText = url.absoluteString
             }
         }
