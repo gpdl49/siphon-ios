@@ -99,16 +99,23 @@ struct MeTubeClient: Sendable {
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
-        guard let auth else { return try await perform(request, token: nil) }
+        try await authenticated { token in try await perform(request, token: token) }
+    }
+
+    /// Shared by JSON requests and file-backed clip transfers.
+    func authenticated<Value: Sendable>(
+        _ operation: @Sendable (String?) async throws -> Value
+    ) async throws -> Value {
+        guard let auth else { return try await operation(nil) }
         let token = try await auth.validIDToken()
         do {
-            return try await perform(request, token: token)
+            return try await operation(token)
         } catch let error as SiphonError where error == .notSignedIn || error == .accessDenied {
             // The token was rejected. Refresh (or pick up another process's
             // refresh) and retry exactly once.
             let fresh = try await auth.refresh(rejecting: token)
             do {
-                return try await perform(request, token: fresh)
+                return try await operation(fresh)
             } catch SiphonError.notSignedIn {
                 await auth.clearSession()
                 throw SiphonError.notSignedIn

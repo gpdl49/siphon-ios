@@ -72,7 +72,7 @@ final class ShareModel {
         }
         for item in items {
             for text in [item.attributedContentText, item.attributedTitle].compactMap({ $0?.string }) {
-                if let url = URLCleaner.prepare(text) { return url }
+                if let url = URLCleaner.extract(text) { return url }
             }
         }
         return nil
@@ -81,7 +81,7 @@ final class ShareModel {
     private static func loadURL(_ provider: NSItemProvider, type: String) async -> URL? {
         await withCheckedContinuation { continuation in
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
-                continuation.resume(returning: SharedLinkExtractor.url(from: item))
+                continuation.resume(returning: SharedLinkExtractor.originalURL(from: item))
             }
         }
     }
