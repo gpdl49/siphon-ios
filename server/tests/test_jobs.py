@@ -38,6 +38,7 @@ def history_item(
     status: str = "pending",
     timestamp: int = 1_765_790_000_123_456_789,
     bucket: str = "queue",
+    filename: object = None,
 ) -> dict[str, Any]:
     return {
         "id": VIDEO_ID,
@@ -46,6 +47,7 @@ def history_item(
         "custom_name_prefix": marker,
         "status": status,
         "timestamp": timestamp,
+        "filename": filename,
         "_bucket": bucket,
     }
 
@@ -100,7 +102,7 @@ class MeTubeMock:
             payload = {
                 k: [dict(e) for e in v] for k, v in self.history.items()
             }
-            return httpx.Response(self.history_status_code, json=payload)
+            return httpx.Response(self.history_status_code, content=json.dumps(payload))
         return httpx.Response(404, json={})
 
     def set_unmarked_queue_row(self, url: str = CANONICAL) -> None:
@@ -181,6 +183,36 @@ async def test_submit_binds_marked_row_immediately_and_maps_status(db_path):
     assert payload["custom_name_prefix"] != out["job_id"]
 
 
+@pytest.mark.parametrize("url,expected", [
+    (f"{CANONICAL}&t=90", "90"),
+    (f"https://youtu.be/{VIDEO_ID}?t=1h2m3.50s", "3723.5"),
+    (f"https://www.youtube.com/shorts/{VIDEO_ID}#t=45s", "45"),
+    (f"{CANONICAL}&t=0", "0"),
+    (f"{CANONICAL}&t=invalid#t=6.25", "6.25"),
+    (f"{CANONICAL}&t=-5", None),
+    (f"{CANONICAL}&t=", None),
+])
+async def test_submit_returns_normalized_timestamp_hint(db_path, url, expected):
+    async with open_jobs(MeTubeMock(), db_path) as (jobs, mock):
+        out = await jobs.submit(ISSUER, SUBJECT_A, url)
+        status = await jobs.status(ISSUER, SUBJECT_A, out["job_id"])
+    if expected is None:
+        assert "start_seconds" not in out
+    else:
+        assert out["start_seconds"] == expected
+    assert mock.add_calls[0]["url"] == CANONICAL
+    assert status == {"job_id": out["job_id"], "status": "queued"}
+
+
+async def test_submit_keeps_timestamp_hint_when_dispatch_is_ambiguous(db_path):
+    mock = MeTubeMock()
+    mock.add_status_code = 500
+    async with open_jobs(mock, db_path) as (jobs, mock):
+        out = await jobs.submit(ISSUER, SUBJECT_A, f"{CANONICAL}&t=30s")
+    assert out["status"] == "unknown"
+    assert out["start_seconds"] == "30"
+
+
 async def test_status_tracks_bound_entry_across_history_buckets(db_path):
     mock = MeTubeMock()
     async with open_jobs(mock, db_path) as (jobs, mock):
@@ -192,6 +224,79 @@ async def test_status_tracks_bound_entry_across_history_buckets(db_path):
     assert current == {"job_id": submitted["job_id"], "status": "finished"}
 
 
+async def test_clip_filename_requires_owner_and_reads_current_finished_record(db_path):
+    async with open_jobs(MeTubeMock(), db_path) as (jobs, mock):
+        job_id = (await jobs.submit(ISSUER, SUBJECT_A, CANONICAL))["job_id"]
+        marker = mock.add_calls[0]["custom_name_prefix"]
+        filename = f"subfolder/{marker} 雪 + 10% [video].mkv"
+        mock.clear_history()
+        mock.insert_row(marker, status="finished", bucket="done", filename=filename)
+        request_count = len(mock.requests)
+        for issuer, subject, handle in (
+            (ISSUER, SUBJECT_B, job_id), ("https://other.issuer", SUBJECT_A, job_id),
+            (ISSUER, SUBJECT_A, "invalid"), (ISSUER, SUBJECT_A, "a" * 32),
+        ):
+            with pytest.raises(JobError, match=re.escape(NOT_FOUND)):
+                await jobs.clip_filename(issuer, subject, handle)
+        assert len(mock.requests) == request_count
+        assert await jobs.clip_filename(ISSUER, SUBJECT_A, job_id) == filename
+
+
+@pytest.mark.parametrize("bucket,changes,duplicate", [
+    pytest.param(None, {}, False, id="removed"),
+    pytest.param("done", {"timestamp": 42}, False, id="new generation"),
+    pytest.param("done", {}, True, id="duplicate"),
+    pytest.param("done", {"status": "pending"}, False, id="pending"),
+    pytest.param("done", {"status": "error"}, False, id="failed"),
+    pytest.param("queue", {}, False, id="wrong bucket"),
+    pytest.param("done", {"url": "https://www.youtube.com/watch?v=abcdefghijk"}, False, id="wrong URL"),
+    pytest.param("done", {"custom_name_prefix": "other-marker"}, False, id="wrong marker"),
+])
+async def test_clip_filename_rejects_unverified_history_after_status_finished(db_path, bucket, changes, duplicate):
+    async with open_jobs(MeTubeMock(), db_path) as (jobs, mock):
+        job_id = (await jobs.submit(ISSUER, SUBJECT_A, CANONICAL))["job_id"]
+        marker = mock.add_calls[0]["custom_name_prefix"]
+        mock.clear_history()
+        mock.insert_row(marker, status="finished", bucket="done", filename="video.mp4")
+        assert (await jobs.status(ISSUER, SUBJECT_A, job_id))["status"] == "finished"
+
+        finished = mock.history["done"].pop()
+        if bucket is not None:
+            mock.history[bucket].append(dict(finished, **changes))
+        if duplicate:
+            mock.history["queue"].append(dict(finished, status="pending"))
+
+        request_count = len(mock.requests)
+        with pytest.raises(JobError, match="no verified finished clip source"):
+            await jobs.clip_filename(ISSUER, SUBJECT_A, job_id)
+        assert mock.requests[request_count:] == [("GET", "history")]
+        assert (await jobs.status(ISSUER, SUBJECT_A, job_id))["status"] == "finished"
+
+
+@pytest.mark.parametrize("filename", [
+    None, 1, "", "/root/video.mp4", "../video.mp4", "nested/../video.mp4",
+    "./video.mp4", "nested//video.mp4", "nested/", "nested\\video.mp4",
+    "C:video.mp4", "https://example.test/video.mp4", "video\x00.mp4",
+    "video\n.mp4", "video\ud800.mp4", "雪" * 1400 + ".mp4",
+])
+async def test_clip_filename_rejects_unsafe_paths(db_path, filename):
+    async with open_jobs(MeTubeMock(), db_path) as (jobs, mock):
+        job_id = (await jobs.submit(ISSUER, SUBJECT_A, CANONICAL))["job_id"]
+        marker = mock.add_calls[0]["custom_name_prefix"]
+        mock.clear_history()
+        mock.insert_row(marker, status="finished", bucket="done", filename=filename)
+        with pytest.raises(JobError, match="no verified finished clip source"):
+            await jobs.clip_filename(ISSUER, SUBJECT_A, job_id)
+
+
+async def test_clip_filename_surfaces_history_service_failure(db_path):
+    async with open_jobs(MeTubeMock(), db_path) as (jobs, mock):
+        job_id = (await jobs.submit(ISSUER, SUBJECT_A, CANONICAL))["job_id"]
+        mock.history_status_code = 503
+        with pytest.raises(JobError, match=re.escape(UNAVAILABLE)):
+            await jobs.clip_filename(ISSUER, SUBJECT_A, job_id)
+
+
 async def test_duplicate_add_is_externally_unknown(db_path):
     mock = MeTubeMock()
     mock.add_response = {"status": "ok", "msg": "Already in queue: Rick Astley"}
@@ -199,6 +304,8 @@ async def test_duplicate_add_is_externally_unknown(db_path):
     async with open_jobs(mock, db_path) as (jobs, mock):
         out = await jobs.submit(ISSUER, SUBJECT_A, CANONICAL)
         later = await jobs.status(ISSUER, SUBJECT_A, out["job_id"])
+        with pytest.raises(JobError, match="no verified finished clip source"):
+            await jobs.clip_filename(ISSUER, SUBJECT_A, out["job_id"])
     assert out["status"] == "unknown"
     assert later["status"] == "unknown"
     assert ("GET", "history") not in mock.requests

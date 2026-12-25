@@ -1,6 +1,8 @@
 """ASGI factory for a private Siphon MCP instance."""
 
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -8,6 +10,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .auth import OAuthBoundary, ZitadelIntrospection
 from .http import create_app
 from .jobs import Jobs
+from .clips import Clips
 
 
 def configured_app() -> ASGIApp:
@@ -41,14 +44,19 @@ def configured_app() -> ASGIApp:
         ),
     )
     jobs = Jobs(metube, os.environ["SIPHON_MCP_DATABASE"])
-    app = create_app(jobs, authorization, resource_url=resource_url)
+    sidecar = httpx.AsyncClient(base_url="http://127.0.0.1:8080/", timeout=190, trust_env=False)
+    directory = TemporaryDirectory(prefix="siphon-exports-")
+    clips = Clips(jobs, sidecar, Path(directory.name))
+    app = create_app(jobs, authorization, resource_url=resource_url, clips=clips)
 
     async def lifespan_app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
             try:
-                async with identity, metube:
+                async with identity, metube, sidecar:
                     await app(scope, receive, send)
             finally:
+                await clips.close()
+                directory.cleanup()
                 jobs.close()
         else:
             await app(scope, receive, send)

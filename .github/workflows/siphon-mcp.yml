@@ -39,11 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-        with:
-          install: false
-      - name: Run server tests
-        run: mise exec uv@0.13.15 -- uv run --project server --locked --python 3.12 pytest server/tests
+      - name: Run server tests with the production FFmpeg and fonts
+        run: docker build --target test --progress plain server
 
   image:
     name: image (${{ matrix.arch }})
@@ -156,6 +153,7 @@ jobs:
             --tmpfs '/var/lib/siphon-mcp:rw,uid=65532,gid=65532,mode=0700' "${hardening[@]}" "$IMAGE"
           docker exec -i siphon python -I - full < "$RUNNER_TEMP/probe.py"
           docker exec -i siphon-isolated python -I - isolated < "$RUNNER_TEMP/probe.py"
+          docker exec -i siphon-isolated python - < server/tests/smoke_clip.py
           test "$(docker inspect siphon --format '{{.State.Running}} {{.RestartCount}}')" = "true 0"
 
       - name: Container logs

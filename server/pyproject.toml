@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28,<1",
     "mcp>=1.26,<2",
+    "pydantic>=2.11,<3",
     "starlette>=0.40,<2",
     "uvicorn>=0.35,<1",
 ]
