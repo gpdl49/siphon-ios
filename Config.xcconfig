@@ -17,9 +17,8 @@ SIPHON_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(SIPHON_BUNDLE_PREFIX).siphon.sha
 // MeTube (behind oauth2-proxy) and the Zitadel issuer.
 SIPHON_DEFAULT_SERVER_URL = https:/$()/siphon.vidur.xyz
 SIPHON_OIDC_ISSUER = https:/$()/z.vidur.xyz
-// Public client ID of the Zitadel "Siphon iOS" app. Empty here; CI sets it
-// from the SIPHON_OIDC_CLIENT_ID repository variable, local builds from
-// Local.xcconfig. When empty, the app sends requests without a token.
+// Public client ID of the Zitadel "Siphon iOS" app. Xcode Cloud and local
+// builds supply it through Local.xcconfig. When empty, the app sends requests without a token.
 SIPHON_OIDC_CLIENT_ID =
 // Custom URL scheme for the OIDC redirects
 // (xyz.vidur.siphon://oauth/callback and ://oauth/logout). Registered in

@@ -55,7 +55,7 @@ submission and per-user job status over Streamable HTTP.
 | `SiphonTests` | Unit tests (Swift Testing). |
 | `project.yml` | XcodeGen spec. The `.xcodeproj` is generated and not committed. |
 | `Config.xcconfig` | Build settings (team, bundle prefix, server, OIDC). It includes an optional `Local.xcconfig`. |
-| `scripts/release.sh`, `ExportOptions.plist` | Used by CI to archive and export for TestFlight. |
+| `scripts/release.sh`, `ExportOptions.plist` | Local archive checks and manual signed IPA verification. |
 | `artwork/AppIcon.svg` | Source for the app icon. Run `scripts/render-icon.sh` to regenerate the PNG. |
 
 ### Design notes
@@ -180,33 +180,68 @@ In xcconfig files, `//` starts a comment, so URLs are written as
 
 ## Continuous delivery
 
-`.github/workflows/ios.yml` runs on GitHub's `xcode-27` macOS image with Xcode
-27.2 selected through `DEVELOPER_DIR`:
+### GitHub Actions
 
-- **Pull requests and pushes:** generates the project and runs the unit tests
-  on the iPhone 17 simulator (iOS 27.2). Pull requests also build an unsigned
-  Release archive and check its Info.plist values.
-- **Push to `main`:** if `SIPHON_TESTFLIGHT` is `true`, CI archives the app
-  (the build number is the run number), exports it with cloud-managed
-  distribution signing, checks the signature and entitlements, and uploads the
-  build to TestFlight.
-- **Manual run** with *verify_signing*: exports and verifies the signed build
-  without uploading it.
+[The iOS workflow](.github/workflows/ios.yml) keeps the **test** check
+(displayed as **iOS / test**) on pull requests and pushes to `main`.
+One `xcode-27` job generates the project and runs `xcodebuild test`, which
+builds Siphon and runs its unit tests on iPhone 17 with iOS 27.2 and Xcode
+27.2. New PR commits cancel older runs. Changes confined to `server/`,
+`.github/workflows/siphon-mcp.yml`, `artwork/` or the root README skip iOS.
+The separate Linux MCP workflow stays on GitHub.
 
-| Kind | Name | Value |
-| --- | --- | --- |
-| Secret | `ASC_KEY_ID` | App Store Connect API key ID (Admin or App Manager role, so it can manage signing) |
-| Secret | `ASC_ISSUER_ID` | App Store Connect API issuer ID |
-| Secret | `ASC_KEY_P8` | Contents of the `AuthKey_<id>.p8` private key |
-| Variable | `SIPHON_TESTFLIGHT` | `true` to enable uploads |
-| Variable | `SIPHON_OIDC_CLIENT_ID` | Zitadel client ID baked into release builds |
-| Variable (optional) | `APPLE_TEAM_ID` | Overrides the team (default `2J2LYH5QBS`) |
+No check rename is needed. If making `test` mandatory for every PR, move
+filtering inside the workflow first so skipped workflows don't leave a
+required check pending. GitHub queues never spill over to Xcode Cloud.
 
-One-time Apple setup: register the App IDs `xyz.vidur.siphon` and
-`xyz.vidur.siphon.share` with the App Groups capability (group
-`group.xyz.vidur.siphon`) and Keychain Sharing. Then create the Siphon app
-record in App Store Connect. Automatic signing with `-allowProvisioningUpdates`
-creates the distribution profiles.
+### Xcode Cloud setup and cutover
+
+Check the existing Siphon workflow in Xcode or App Store Connect before
+enabling another one. Its settings are outside Git. **Validate delivery
+before merging** because the new GitHub workflow never uploads, regardless
+of the old `SIPHON_TESTFLIGHT` variable.
+
+1. In Xcode, open the locally generated `Siphon.xcodeproj` (see Development).
+   Under Product → Xcode Cloud, select Siphon, connect `gpdl49/siphon-ios`
+   and confirm the shared `Siphon` scheme and the project path at repo root.
+   Check the App Store Connect record for `xyz.vidur.siphon`, team
+   `2J2LYH5QBS`. Enable automatic signing for the app and
+   `xyz.vidur.siphon.share`. Both need App Group `group.xyz.vidur.siphon`
+   and Keychain Sharing for `$(AppIdentifierPrefix)xyz.vidur.siphon.shared`.
+2. Select Xcode 27.2 and compatible macOS. Set the workflow environment
+   variable `SIPHON_OIDC_CLIENT_ID` to the public Zitadel client ID.
+   [The post-clone script](ci_scripts/ci_post_clone.sh) installs mise if
+   needed, generates the project using the XcodeGen pin in `mise.toml` and
+   writes the client ID and `CI_BUILD_NUMBER` to ignored `Local.xcconfig`.
+   Check that the next Cloud build number exceeds the latest TestFlight
+   build for this version. [Adjust it if necessary](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds/).
+3. Configure one **Archive** action for iOS, scheme `Siphon`, Release,
+   distribution **TestFlight and App Store**. Use Cloud signing. Add a
+   TestFlight internal testing post-action for the intended group. For
+   production, select the processed build on the App Store version in
+   App Store Connect, complete metadata, submit for review and choose release
+   timing. No GitHub API key is needed by Cloud.
+4. Run a manual Cloud build from this change first. Confirm post-clone
+   generation, signing, matching app and extension build numbers, TestFlight
+   processing, sign-in and sharing. Then set **Branch Changes** on `main`
+   only, restricted to changes in `Siphon/`, `SiphonShare/`, `Shared/`,
+   `ci_scripts/`, `project.yml`, `Config.xcconfig` or `mise.toml`. Disable
+   duplicate push and PR triggers. Cloud starts independently of GitHub
+   checks, so confirm **test** passed before merging.
+5. Leave Test actions off this delivery workflow. Use a separate scheduled
+   Cloud workflow for extra destinations or UI tests within the shared
+   25 compute hours per month. Unused hours expire monthly.
+
+### Manual signed IPA verification
+
+Until Cloud has an equivalent check of the exported distribution signature
+and shared entitlements, use **Actions → iOS → Run workflow** on `main`
+only. This exports a signed IPA locally on the runner, checks its SDK,
+team, bundle ID, build number and both targets' entitlements, and never
+uploads it. It needs GitHub secrets `ASC_KEY_ID`, `ASC_ISSUER_ID` and
+`ASC_KEY_P8`, variable `SIPHON_OIDC_CLIENT_ID` and optionally `APPLE_TEAM_ID`.
+For local unsigned plist checks after project generation, run
+`scripts/release.sh archive verify-unsigned "$PWD/build/Siphon.xcarchive" 1`.
 
 ## Troubleshooting
 
