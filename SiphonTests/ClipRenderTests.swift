@@ -5,6 +5,7 @@ import ImageIO
 import Testing
 @testable import Siphon
 
+@Suite(.serialized)
 struct ClipRenderTests {
     @Test func rendersTrimmedMP4sAndM4A() async throws {
         let fixture = try await Fixture.make(withAudio: true)
@@ -203,11 +204,13 @@ private struct Fixture {
         let pixels = try #require(buffer)
         try fill(pixels, width: width, height: height)
 
-        let deadline = ContinuousClock.now + .seconds(10)
         for frame in 0..<40 {
+            // A cold hosted simulator may spend tens of seconds starting its
+            // encoder. Bound stalls between frames rather than total encode time.
+            let deadline = ContinuousClock.now + .seconds(60)
             while !input.isReadyForMoreMediaData {
                 if let error = writer.error { throw error }
-                try #require(ContinuousClock.now < deadline)
+                try #require(ContinuousClock.now < deadline, "Fixture encoder stalled at frame \(frame)")
                 try await Task.sleep(for: .milliseconds(5))
             }
             try #require(adaptor.append(pixels, withPresentationTime: CMTime(value: Int64(frame), timescale: 20)))
