@@ -71,7 +71,7 @@ https://siphon.vidur.xyz  ── oauth2-proxy (needs the "siphon" role) ──�
   shows all of it.
 
 The [Siphon MCP server](server/README.md) provides separately authorized video
-submission and per-user job status over Streamable HTTP.
+submission, per-user job status and temporary clip exports over Streamable HTTP.
 
 ### Code layout
 

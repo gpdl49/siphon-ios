@@ -18,8 +18,9 @@ watch URL and whose prefix is exactly the marker, recording that entry's
 timestamp. Status only ever reports that exact (url, marker, timestamp) entry.
 Duplicate, ambiguous, failed and unbindable submissions are permanently
 ``unknown`` (or ``failed`` when nothing was queued) and never adopt a later
-entry. Duplicates read as ``unknown``. Callers only see an opaque handle and
-allowlisted statuses.
+entry. Duplicates read as ``unknown``. Submission returns an opaque handle, an
+allowlisted status, and a start-time hint when the original URL supplies one.
+Clip rendering looks up the bound entry again and uses its finished filename.
 MeTube also uses the prefix in the downloaded file's name.
 """
 
@@ -31,8 +32,9 @@ import re
 import secrets
 import sqlite3
 import time
-from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, NamedTuple
+from unicodedata import category
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import httpx
 
@@ -40,6 +42,11 @@ __all__ = ["JobError", "Jobs", "canonical_watch_url"]
 
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{32}")
+_YOUTUBE_TIME = re.compile(
+    r"([0-9]+(?:\.[0-9]+)?)|(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+(?:\.[0-9]+)?)s)?",
+    re.IGNORECASE,
+)
+_PATH_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 _WATCH_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
 _SHORTS_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com"})
 _SHARE_HOSTS = frozenset({"youtu.be"})
@@ -66,6 +73,7 @@ _UNSUPPORTED_URL = "Only links to a single YouTube video are supported."
 _UNAVAILABLE = "The download service is unavailable. Try again later."
 _REJECTED = "The download service could not accept this video."
 _UNAUTHORIZED = "Not authorized."
+_CLIP_SOURCE_UNAVAILABLE = "This submission has no verified finished clip source."
 
 
 class JobError(Exception):
@@ -78,6 +86,13 @@ class _Ambiguous(Exception):
 
 class _NotSent(Exception):
     """The request definitely did not reach MeTube, or MeTube refused it."""
+
+
+class _HistoryEntry(NamedTuple):
+    status: str | None
+    timestamp: int
+    bucket: str
+    filename: object
 
 
 def canonical_watch_url(url: str) -> str:
@@ -122,6 +137,22 @@ def canonical_watch_url(url: str) -> str:
     if video_id is None or not _VIDEO_ID.fullmatch(video_id):
         raise JobError(_UNSUPPORTED_URL)
     return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def _start_seconds(url: str) -> str | None:
+    parts = urlsplit(url.strip())
+    for component in (parts.query, parts.fragment):
+        for key, value in parse_qsl(component):
+            if key.lower() != "t" or not value:
+                continue
+            match = _YOUTUBE_TIME.fullmatch(value)
+            if match is not None:
+                plain, hours, minutes, seconds = match.groups()
+                whole, _, fraction = (plain or seconds or "0").partition(".")
+                total = int(hours or 0) * 3600 + int(minutes or 0) * 60 + int(whole)
+                fraction = fraction.rstrip("0")
+                return f"{total}.{fraction}" if fraction else str(total)
+    return None
 
 
 class Jobs:
@@ -221,6 +252,10 @@ class Jobs:
         _check_caller(issuer, subject)
         canonical = canonical_watch_url(url)
         job_id = secrets.token_urlsafe(24)
+        submission = {"job_id": job_id, "status": "unknown"}
+        start_seconds = _start_seconds(url)
+        if start_seconds is not None:
+            submission["start_seconds"] = start_seconds
         marker = "siphon-" + secrets.token_hex(16)
         now = time.time_ns()
         # Persisted before dispatch: a crash or cancellation leaves an 'unknown' handle.
@@ -249,7 +284,7 @@ class Jobs:
             raise JobError(_UNAVAILABLE) from None
         except _Ambiguous:
             self._settle(job_id, "unknown")
-            return {"job_id": job_id, "status": "unknown"}
+            return submission
 
         outcome = _classify_add(result)
         if outcome == "failed":
@@ -257,7 +292,7 @@ class Jobs:
             raise JobError(_REJECTED)
         if outcome != "accepted":
             self._settle(job_id, outcome)
-            return {"job_id": job_id, "status": "unknown"}
+            return submission
 
         # Bind now, or never: a later sighting of the marker is not adopted.
         try:
@@ -268,12 +303,13 @@ class Jobs:
             entry = None
         if entry is None:
             self._settle(job_id, "unknown")
-            return {"job_id": job_id, "status": "unknown"}
-        published = _STATUS_MAP.get(entry[0], "unknown")
-        self._settle(job_id, "bound", entry[1], published)
-        return {"job_id": job_id, "status": published}
+            return submission
+        published = _STATUS_MAP.get(entry.status, "unknown")
+        self._settle(job_id, "bound", entry.timestamp, published)
+        submission["status"] = published
+        return submission
 
-    async def status(self, issuer: str, subject: str, job_id: str) -> dict[str, str]:
+    def _owned_job(self, issuer: str, subject: str, job_id: str) -> tuple[Any, ...]:
         # Every miss (bad handle, unknown handle, someone else's) reads the same.
         if (
             not isinstance(issuer, str) or not issuer
@@ -288,7 +324,17 @@ class Jobs:
         )
         if row is None:
             raise JobError(_NOT_FOUND)
-        url, marker, state, bound_timestamp, last_status = row
+        return row
+
+    async def _current_entry(self, url: str, marker: str) -> _HistoryEntry | None:
+        try:
+            history = await self._request("GET", "history", _MAX_HISTORY_RESPONSE)
+        except (_NotSent, _Ambiguous):
+            raise JobError(_UNAVAILABLE) from None
+        return _find_entry(history, url, marker)
+
+    async def status(self, issuer: str, subject: str, job_id: str) -> dict[str, str]:
+        url, marker, state, bound_timestamp, last_status = self._owned_job(issuer, subject, job_id)
 
         if state == "failed":
             return {"job_id": job_id, "status": "failed"}
@@ -297,16 +343,12 @@ class Jobs:
         if last_status in _TERMINAL:
             return {"job_id": job_id, "status": last_status}
 
-        try:
-            history = await self._request("GET", "history", _MAX_HISTORY_RESPONSE)
-        except (_NotSent, _Ambiguous):
-            raise JobError(_UNAVAILABLE) from None
-        entry = _find_entry(history, url, marker)
-        if entry is None or entry[1] != bound_timestamp:
+        entry = await self._current_entry(url, marker)
+        if entry is None or entry.timestamp != bound_timestamp:
             # Gone (canceled, cleared) or a different generation (e.g. a UI retry).
             return {"job_id": job_id, "status": "unknown"}
 
-        published = _STATUS_MAP.get(entry[0], "unknown")
+        published = _STATUS_MAP.get(entry.status, "unknown")
         # Never move a terminal status back, even if a concurrent call got there first.
         self._sql(
             "UPDATE jobs SET last_status = ?, updated_at = ? WHERE job_id = ?"
@@ -315,6 +357,32 @@ class Jobs:
         )
         stored = self._sql("SELECT last_status FROM jobs WHERE job_id = ?", (job_id,))
         return {"job_id": job_id, "status": stored[0] if stored else "unknown"}
+
+    async def clip_filename(self, issuer: str, subject: str, job_id: str) -> str:
+        """Return the literal relative filename from the current finished entry."""
+        url, marker, state, bound_timestamp, _ = self._owned_job(issuer, subject, job_id)
+        if state != "bound":
+            raise JobError(_CLIP_SOURCE_UNAVAILABLE)
+
+        entry = await self._current_entry(url, marker)
+        if (
+            entry is None or entry.timestamp != bound_timestamp
+            or entry.bucket != "done" or entry.status != "finished"
+            or not isinstance(entry.filename, str)
+            or not _safe_clip_filename(entry.filename)
+        ):
+            raise JobError(_CLIP_SOURCE_UNAVAILABLE)
+        return entry.filename
+
+
+def _safe_clip_filename(filename: str) -> bool:
+    return (
+        not _PATH_SCHEME.match(filename)
+        and "\\" not in filename
+        and all(part not in ("", ".", "..") for part in filename.split("/"))
+        and not any(category(char) in ("Cc", "Cs") for char in filename)
+        and len(filename.encode("utf-8")) <= 4096
+    )
 
 
 def _check_caller(issuer: Any, subject: Any) -> None:
@@ -340,16 +408,16 @@ def _classify_add(result: Any) -> str:
     return "unknown"
 
 
-def _find_entry(history: Any, url: str, marker: str) -> tuple[str | None, int] | None:
-    """The (status, timestamp) of the one entry matching url and marker exactly.
+def _find_entry(history: Any, url: str, marker: str) -> _HistoryEntry | None:
+    """The one entry matching url and marker exactly.
 
     None when there is no match, more than one, or the match is malformed.
     """
     if not isinstance(history, dict):
         return None
     matches = []
-    for key in ("queue", "pending", "done"):
-        entries = history.get(key)
+    for bucket in ("queue", "pending", "done"):
+        entries = history.get(bucket)
         if not isinstance(entries, list):
             continue
         for entry in entries:
@@ -360,12 +428,12 @@ def _find_entry(history: Any, url: str, marker: str) -> tuple[str | None, int] |
                 and entry["url"] == url
                 and entry["custom_name_prefix"] == marker
             ):
-                matches.append(entry)
+                matches.append((bucket, entry))
     if len(matches) != 1:
         return None
-    entry = matches[0]
+    bucket, entry = matches[0]
     timestamp = entry.get("timestamp")
     if type(timestamp) is not int or not 0 < timestamp < 2**63:
         return None
     status = entry.get("status")
-    return (status if isinstance(status, str) else None), timestamp
+    return _HistoryEntry(status if isinstance(status, str) else None, timestamp, bucket, entry.get("filename"))
