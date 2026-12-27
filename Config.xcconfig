@@ -20,6 +20,8 @@ SIPHON_OIDC_ISSUER = https:/$()/z.vidur.xyz
 // Public client ID of the Zitadel "Siphon iOS" app. Xcode Cloud and local
 // builds supply it through Local.xcconfig. When empty, the app sends requests without a token.
 SIPHON_OIDC_CLIENT_ID =
+// Optional Zitadel API project ID. Empty uses the existing proxy ID token.
+SIPHON_OIDC_API_AUDIENCE =
 // Custom URL scheme for the OIDC redirects
 // (xyz.vidur.siphon://oauth/callback and ://oauth/logout). Registered in
 // Zitadel, so it does not follow SIPHON_BUNDLE_PREFIX.

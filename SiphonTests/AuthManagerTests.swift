@@ -53,7 +53,7 @@ struct AuthManagerTests {
     @Test func returnsValidTokenWithoutRefreshing() async throws {
         let service = FakeOIDCService { Self.freshResponse($0) }
         let auth = AuthManager(configuration: config, service: service, store: InMemoryTokenStore(tokens(id: "valid", expiresIn: 3600)))
-        #expect(try await auth.validIDToken() == "valid")
+        #expect(try await auth.validBearerToken() == "valid")
         #expect(service.refreshCount == 0)
     }
 
@@ -61,7 +61,7 @@ struct AuthManagerTests {
         let store = InMemoryTokenStore(tokens(id: "old", expiresIn: 30))
         let service = FakeOIDCService { Self.freshResponse($0) }
         let auth = AuthManager(configuration: config, service: service, store: store)
-        let token = try await auth.validIDToken()
+        let token = try await auth.validBearerToken()
         #expect(token != "old")
         #expect(service.refreshCount == 1)
         #expect(store.load()?.idToken == token)
@@ -89,8 +89,8 @@ struct AuthManagerTests {
         let store = InMemoryTokenStore(tokens(id: "old", expiresIn: 10))
         let service = FakeOIDCService(delay: .milliseconds(100)) { Self.freshResponse($0) }
         let auth = AuthManager(configuration: config, service: service, store: store)
-        async let a = auth.validIDToken()
-        async let b = auth.validIDToken()
+        async let a = auth.validBearerToken()
+        async let b = auth.validBearerToken()
         async let c = auth.refresh(rejecting: "old")
         let results = try await [a, b, c]
         #expect(Set(results).count == 1)
@@ -101,7 +101,7 @@ struct AuthManagerTests {
         let store = InMemoryTokenStore(tokens(id: "old", expiresIn: 10))
         let service = FakeOIDCService { _ in throw OIDCError.invalidGrant }
         let auth = AuthManager(configuration: config, service: service, store: store)
-        await #expect(throws: SiphonError.notSignedIn) { try await auth.validIDToken() }
+        await #expect(throws: SiphonError.notSignedIn) { try await auth.validBearerToken() }
         #expect(store.load() == nil)
     }
 
@@ -114,13 +114,62 @@ struct AuthManagerTests {
             throw OIDCError.invalidGrant
         }
         let auth = AuthManager(configuration: config, service: service, store: store)
-        #expect(try await auth.validIDToken() == "extension-won")
+        #expect(try await auth.validBearerToken() == "extension-won")
         #expect(store.load() == newer)
     }
 
     @Test func noSessionMeansNotSignedIn() async {
         let auth = AuthManager(configuration: config, service: FakeOIDCService { Self.freshResponse($0) }, store: InMemoryTokenStore())
-        await #expect(throws: SiphonError.notSignedIn) { try await auth.validIDToken() }
+        await #expect(throws: SiphonError.notSignedIn) { try await auth.validBearerToken() }
+    }
+
+    @Test func nativeSessionUsesOpaqueAccessTokenAndRefreshesRejectedBearer() async throws {
+        var native = config
+        native.apiAudience = "12345"
+        let response = TokenResponse(idToken: "id", accessToken: "opaque-old", refreshToken: "r1", expiresIn: 3600)
+        let store = InMemoryTokenStore(try TokenSet(response: response, apiAudience: native.apiAudience))
+        let service = FakeOIDCService { _ in
+            TokenResponse(idToken: "id", accessToken: "opaque-new", expiresIn: 3600)
+        }
+        let auth = AuthManager(configuration: native, service: service, store: store)
+        let client = MeTubeClient(baseURL: URL(string: AppConfig.defaultServerURLString)!, auth: auth)
+        #expect(try await client.authorizationHeaders() == ["Authorization": "Bearer opaque-old"])
+        let fresh = try await client.authenticated { token in
+            if token == "opaque-old" { throw SiphonError.notSignedIn }
+            return token
+        }
+        #expect(fresh == "opaque-new")
+        #expect(service.refreshCount == 1)
+        await #expect(throws: SiphonError.accessDenied) {
+            try await client.authenticated { _ -> Void in throw SiphonError.accessDenied }
+        }
+        #expect(service.refreshCount == 1)
+    }
+
+    @Test func nativeConfigurationRequiresFreshSignInForProxySession() async throws {
+        var native = config
+        native.apiAudience = "12345"
+        let legacy = try TokenSet(response: TokenResponse(idToken: "id", accessToken: "old", expiresIn: 3600))
+        let service = FakeOIDCService { Self.freshResponse($0) }
+        let auth = AuthManager(configuration: native, service: service, store: InMemoryTokenStore(legacy))
+        #expect(!(await auth.hasSession))
+        await #expect(throws: SiphonError.notSignedIn) { try await auth.validBearerToken() }
+        #expect(service.refreshCount == 0)
+        let signIn = try await auth.beginSignIn()
+        let scope = URLComponents(url: signIn.url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "scope" }?.value
+        #expect(scope == "openid profile email offline_access urn:zitadel:iam:org:project:id:12345:aud urn:zitadel:iam:org:projects:roles")
+    }
+
+    @Test func nativeExpiryUsesAccessTokenLifetime() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let response = TokenResponse(idToken: makeJWT(["exp": 1_800_003_600]), accessToken: "opaque", expiresIn: 130)
+        let tokens = try TokenSet(response: response, apiAudience: "12345", now: now)
+        #expect(!tokens.needsRefresh(at: now))
+        #expect(tokens.needsRefresh(at: now.addingTimeInterval(10)))
+        #expect(tokens.bearer(for: nil) == nil)
+        #expect(throws: SiphonError.self) {
+            try TokenSet(response: TokenResponse(idToken: "id", expiresIn: 3600), apiAudience: "12345", now: now)
+        }
     }
 }
 

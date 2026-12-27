@@ -5,7 +5,13 @@ struct OIDCConfiguration: Equatable, Sendable {
     var clientID: String
     var redirectURI: URL
     var postLogoutRedirectURI: URL
-    var scopes = ["openid", "profile", "email", "offline_access"]
+    var apiAudience: String? = nil
+
+    var scopes: [String] {
+        let base = ["openid", "profile", "email", "offline_access"]
+        guard let apiAudience else { return base }
+        return base + ["urn:zitadel:iam:org:project:id:\(apiAudience):aud", "urn:zitadel:iam:org:projects:roles"]
+    }
 }
 
 struct OIDCDiscovery: Decodable, Equatable, Sendable {

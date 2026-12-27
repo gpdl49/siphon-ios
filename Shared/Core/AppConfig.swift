@@ -33,7 +33,8 @@ enum AppConfig {
             issuer: oidcIssuer,
             clientID: clientID,
             redirectURI: URL(string: "\(urlScheme)://oauth/callback")!,
-            postLogoutRedirectURI: URL(string: "\(urlScheme)://oauth/logout")!
+            postLogoutRedirectURI: URL(string: "\(urlScheme)://oauth/logout")!,
+            apiAudience: infoString("SiphonOIDCAPIAudience")
         )
     }
 

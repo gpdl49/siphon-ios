@@ -64,6 +64,7 @@ final class DownloadManager {
         progress[name] = -1
         do {
             var request = URLRequest(url: remote)
+            if client.usesNativeAuth { request.httpShouldHandleCookies = false }
             for (field, value) in try await client.authorizationHeaders() {
                 request.setValue(value, forHTTPHeaderField: field)
             }

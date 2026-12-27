@@ -29,7 +29,7 @@ struct AddDownloadView: View {
         Form {
             Section("Link") {
                 if urlEditable {
-                    TextField("https://www.youtube.com/watch?v=…", text: $urlText, axis: .vertical)
+                    TextField("Paste or enter a media link", text: $urlText, axis: .vertical)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

@@ -75,6 +75,7 @@ targets:
         SiphonAppGroup: $(SIPHON_APP_GROUP)
         SiphonOIDCIssuer: $(SIPHON_OIDC_ISSUER)
         SiphonOIDCClientID: $(SIPHON_OIDC_CLIENT_ID)
+        SiphonOIDCAPIAudience: $(SIPHON_OIDC_API_AUDIENCE)
         SiphonURLScheme: $(SIPHON_URL_SCHEME)
     dependencies:
       - target: SiphonShare
@@ -107,6 +108,7 @@ targets:
         SiphonAppGroup: $(SIPHON_APP_GROUP)
         SiphonOIDCIssuer: $(SIPHON_OIDC_ISSUER)
         SiphonOIDCClientID: $(SIPHON_OIDC_CLIENT_ID)
+        SiphonOIDCAPIAudience: $(SIPHON_OIDC_API_AUDIENCE)
         SiphonURLScheme: $(SIPHON_URL_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services

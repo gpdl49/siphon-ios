@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -12,15 +13,15 @@ import (
 
 const maxSubtitleBytes = 4 << 20
 
-func (s *service) findSubtitles(ctx context.Context, filename string) []byte {
+func findSubtitles(ctx context.Context, root *os.Root, filename string) []byte {
 	stem := strings.TrimSuffix(filename, path.Ext(filename))
 	for _, candidate := range []string{stem + ".vtt", filename + ".vtt", stem + ".en.vtt"} {
-		if data := s.readVTT(candidate); data != nil {
+		if data := readVTT(root, candidate); data != nil {
 			return data
 		}
 	}
 
-	directory, err := s.downloads.Open(path.Dir(filename))
+	directory, err := root.Open(path.Dir(filename))
 	if err != nil {
 		return nil
 	}
@@ -56,7 +57,7 @@ func (s *service) findSubtitles(ctx context.Context, filename string) []byte {
 			if ctx.Err() != nil {
 				return nil
 			}
-			if data := s.readVTT(path.Join(path.Dir(filename), candidate)); data != nil {
+			if data := readVTT(root, path.Join(path.Dir(filename), candidate)); data != nil {
 				return data
 			}
 		}
@@ -76,8 +77,8 @@ func languageCode(code string) bool {
 	return true
 }
 
-func (s *service) readVTT(filename string) []byte {
-	file, info, err := s.openDownload(filename)
+func readVTT(root *os.Root, filename string) []byte {
+	file, info, err := openDownload(root, filename)
 	if err != nil {
 		return nil
 	}
