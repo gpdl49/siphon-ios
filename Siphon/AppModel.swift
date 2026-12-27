@@ -111,7 +111,7 @@ final class AppModel {
     func retryAccess() async {
         guard let auth, let client else { return }
         do {
-            _ = try await auth.refresh(rejecting: await auth.tokens?.idToken)
+            _ = try await auth.refresh()
             _ = try await client.history()
             session = .signedIn
         } catch {

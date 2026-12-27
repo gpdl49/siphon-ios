@@ -17,9 +17,7 @@ struct TokenResponse: Decodable, Sendable {
     }
 }
 
-/// The claims Siphon reads from an ID token. The signature is not verified
-/// client-side: the token came straight from the token endpoint over TLS, and
-/// oauth2-proxy verifies it on every request.
+/// ID token claims used for display, the sign-in nonce and proxy-token expiry.
 struct IDTokenClaims: Decodable, Equatable, Sendable {
     var exp: Double?
     var iat: Double?
@@ -47,7 +45,10 @@ struct TokenSet: Codable, Equatable, Sendable {
     var idToken: String
     var refreshToken: String?
     var accessToken: String?
-    /// When the ID token (the bearer token we send) expires.
+    var accessTokenExpiresAt: Date?
+    /// The API audience requested when the user signed in. Older sets omit it.
+    var apiAudience: String?
+    /// When the ID token expires.
     var expiresAt: Date
     /// When this set was issued; used to pick the newer of two sets when the
     /// app and the extension refresh concurrently.
@@ -67,7 +68,7 @@ struct TokenSet: Codable, Equatable, Sendable {
     /// Builds a set from a token response. Expiry comes from the ID token's
     /// `exp` (that's what we send), falling back to `expires_in`. Refresh
     /// responses may omit `refresh_token`; then the previous one is kept.
-    init(response: TokenResponse, previousRefreshToken: String? = nil, now: Date = Date()) throws {
+    init(response: TokenResponse, previousRefreshToken: String? = nil, apiAudience: String? = nil, now: Date = Date()) throws {
         guard let idToken = response.idToken, !idToken.isEmpty else {
             throw SiphonError.oidc("The identity provider returned no ID token.")
         }
@@ -81,10 +82,25 @@ struct TokenSet: Codable, Equatable, Sendable {
             expiresAt: expiry,
             obtainedAt: now
         )
+        self.apiAudience = apiAudience
+        if let lifetime = response.expiresIn, lifetime.isFinite, lifetime > 0 {
+            accessTokenExpiresAt = now.addingTimeInterval(lifetime)
+        }
+        if apiAudience != nil, bearer(for: apiAudience) == nil {
+            throw SiphonError.oidc("The identity provider returned no usable MeTube access token.")
+        }
     }
 
-    func needsRefresh(at now: Date = Date(), leeway: TimeInterval = TokenSet.refreshLeeway) -> Bool {
-        now.addingTimeInterval(leeway) >= expiresAt
+    func bearer(for audience: String?) -> String? {
+        guard apiAudience == audience else { return nil }
+        guard audience != nil else { return idToken }
+        guard accessTokenExpiresAt != nil, let accessToken, !accessToken.isEmpty else { return nil }
+        return accessToken
+    }
+
+    func needsRefresh(at now: Date = Date()) -> Bool {
+        let bearerExpiry = apiAudience == nil ? expiresAt : accessTokenExpiresAt ?? .distantPast
+        return now.addingTimeInterval(Self.refreshLeeway) >= bearerExpiry
     }
 
     var claims: IDTokenClaims? { IDTokenClaims.decode(from: idToken) }

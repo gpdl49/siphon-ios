@@ -1,6 +1,6 @@
 import Foundation
 
-/// Owns the OIDC session: hands out valid ID tokens, refreshes them, and
+/// Owns the OIDC session: hands out API bearer tokens, refreshes them, and
 /// runs the sign-in / sign-out flows (the UI part lives in the app).
 ///
 /// The app and the Share Extension are separate processes sharing one
@@ -37,41 +37,53 @@ actor AuthManager {
 
     // MARK: Tokens
 
-    var tokens: TokenSet? { store.load() }
-    var hasSession: Bool { store.load() != nil }
+    var tokens: TokenSet? {
+        guard let stored = store.load(), bearer(from: stored) != nil else { return nil }
+        return stored
+    }
+    var hasSession: Bool { tokens != nil }
 
     /// A token good for at least `TokenSet.refreshLeeway` seconds.
-    func validIDToken(now: Date = Date()) async throws -> String {
-        guard let current = store.load() else { throw SiphonError.notSignedIn }
-        if !current.needsRefresh(at: now) { return current.idToken }
-        return try await refresh(rejecting: current.idToken)
+    func validBearerToken(now: Date = Date()) async throws -> String {
+        guard let current = tokens, let token = bearer(from: current) else { throw SiphonError.notSignedIn }
+        if !current.needsRefresh(at: now) { return token }
+        return try await refresh(rejecting: token)
     }
 
     /// Refreshes because `token` is expiring or was rejected. Concurrent
     /// callers in this process share one refresh.
-    func refresh(rejecting token: String?) async throws -> String {
-        if let refreshTask { return try await refreshTask.value.idToken }
+    func refresh(rejecting token: String? = nil) async throws -> String {
+        if let refreshTask { return try await refreshedBearer(from: refreshTask) }
         let task = Task { try await self.performRefresh(rejecting: token) }
         refreshTask = task
         defer { refreshTask = nil }
-        return try await task.value.idToken
+        return try await refreshedBearer(from: task)
+    }
+
+    private func refreshedBearer(from task: Task<TokenSet, any Error>) async throws -> String {
+        guard let token = bearer(from: try await task.value) else { throw SiphonError.notSignedIn }
+        return token
+    }
+
+    private func bearer(from tokens: TokenSet) -> String? {
+        tokens.bearer(for: configuration.apiAudience)
     }
 
     private func performRefresh(rejecting token: String?) async throws -> TokenSet {
-        guard let current = store.load() else { throw SiphonError.notSignedIn }
+        guard let current = tokens else { throw SiphonError.notSignedIn }
         // Another process (or an earlier call) already replaced the token.
-        if current.idToken != token, !current.needsRefresh() { return current }
+        if let token, bearer(from: current) != token, !current.needsRefresh() { return current }
         guard let refreshToken = current.refreshToken else {
             store.delete()
             throw SiphonError.notSignedIn
         }
         do {
             let response = try await service.refresh(refreshToken: refreshToken, discovery: try await loadDiscovery())
-            let fresh = try TokenSet(response: response, previousRefreshToken: refreshToken)
+            let fresh = try TokenSet(response: response, previousRefreshToken: refreshToken, apiAudience: configuration.apiAudience)
             store.save(fresh)
             return fresh
         } catch OIDCError.invalidGrant {
-            if let latest = store.load(), latest.obtainedAt > current.obtainedAt, !latest.needsRefresh() {
+            if let latest = tokens, latest.obtainedAt > current.obtainedAt, !latest.needsRefresh() {
                 return latest
             }
             store.delete()
@@ -108,7 +120,7 @@ actor AuthManager {
         } catch let error as OIDCError {
             throw SiphonError.oidc(error == .invalidGrant ? "The sign-in code expired; please try again." : "\(error)")
         }
-        let tokens = try TokenSet(response: response)
+        let tokens = try TokenSet(response: response, apiAudience: configuration.apiAudience)
         if let nonce = tokens.claims?.nonce, nonce != pending.nonce {
             throw SiphonError.oidc("Nonce mismatch; please try again.")
         }

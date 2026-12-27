@@ -32,7 +32,12 @@ func main() {
 		log.Fatal("usage: siphon-clips [healthcheck]")
 	}
 
-	downloads, err := os.OpenRoot("/downloads")
+	ownerMedia := os.Getenv("SIPHON_OWNER_MEDIA") == "true"
+	downloadDir := "/downloads"
+	if dir := os.Getenv("DOWNLOAD_DIR"); ownerMedia && dir != "" {
+		downloadDir = dir
+	}
+	downloads, err := os.OpenRoot(downloadDir)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -43,11 +48,12 @@ func main() {
 		log.Fatal(err)
 	}
 	application := &service{
-		downloads: downloads,
-		scratch:   "/tmp",
-		ffmpeg:    ffmpeg,
-		clips:     make(chan struct{}, 1),
-		subtitles: make(chan struct{}, 4),
+		downloads:  downloads,
+		ownerMedia: ownerMedia,
+		scratch:    "/tmp",
+		ffmpeg:     ffmpeg,
+		clips:      make(chan struct{}, 1),
+		subtitles:  make(chan struct{}, 4),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

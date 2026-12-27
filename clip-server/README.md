@@ -4,6 +4,14 @@ A synchronous FFmpeg service for completed MeTube videos. The Homestacks
 sidecar listens on `127.0.0.1:8080` in the Siphon pod. The existing OAuth2
 Proxy authenticates callers and checks the `siphon` role.
 
+For native OIDC, keep the sidecar on loopback and expose clip routes only
+through the MeTube broker. Set `SIPHON_OWNER_MEDIA=true` and mount the MeTube
+download root read-only at `/downloads` (or set `DOWNLOAD_DIR`). The broker
+must authorize the owner and pass the resolved relative filename in
+`.metube-oidc/media/<64 lowercase hex>/<file>` form. The sidecar confines both
+video and WebVTT reads to that owner directory. Leave the flag unset for
+the legacy proxy deployment.
+
 ## API
 
 Use the literal relative filename returned by MeTube history, including

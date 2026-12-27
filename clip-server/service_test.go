@@ -27,7 +27,7 @@ func testService(t *testing.T) *service {
 	}
 	t.Cleanup(func() { root.Close() })
 	ffmpeg, _ := exec.LookPath("ffmpeg")
-	return &service{root, t.TempDir(), ffmpeg, make(chan struct{}, 1), make(chan struct{}, 4)}
+	return &service{downloads: root, scratch: t.TempDir(), ffmpeg: ffmpeg, clips: make(chan struct{}, 1), subtitles: make(chan struct{}, 4)}
 }
 
 func postClip(s *service, body string) *httptest.ResponseRecorder {
@@ -145,6 +145,89 @@ func TestSubtitlesAndFilesystemBoundary(t *testing.T) {
 	}
 	if response := postClip(s, `{"filename":"escape.mp4","start":0,"end":1}`); response.Code != 404 {
 		t.Errorf("external video: got %d", response.Code)
+	}
+}
+
+func TestOwnerMediaConfinement(t *testing.T) {
+	s := testService(t)
+	s.ownerMedia = true
+	base := ".metube-oidc/media/"
+	owner := strings.Repeat("a", 64)
+	other := strings.Repeat("b", 64)
+	write := func(name, contents string) {
+		t.Helper()
+		if err := s.downloads.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.downloads.WriteFile(name, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlink := func(target, name string) {
+		t.Helper()
+		if err := s.downloads.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subtitles := func(name string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		s.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/clips/subtitles?filename="+url.QueryEscape(name), nil))
+		return response
+	}
+	clip := func(name string) int {
+		return postClip(s, fmt.Sprintf(`{"filename":%q,"start":0,"end":1}`, name)).Code
+	}
+	write(base+owner+"/nested/own.mp4", "")
+	write(base+owner+"/nested/own.en-GB.vtt", "WEBVTT\n\nOwn subtitles")
+	write(base+other+"/secret.mp4", "")
+	write(base+other+"/secret.vtt", "WEBVTT\n\nOther owner's subtitles")
+	write(base+owner+"/no-subtitles.mp4", "")
+	write("legacy.mp4", "")
+	symlink("../"+other+"/secret.mp4", base+owner+"/escape.mp4")
+	symlink("../"+other+"/secret.vtt", base+owner+"/no-subtitles.vtt")
+	symlink("../"+other+"/secret.vtt", base+owner+"/no-subtitles.en-GB.vtt")
+	alias := strings.Repeat("c", 64)
+	symlink(other, base+alias)
+	for _, name := range []string{"legacy.mp4", base + owner + "/escape.mp4", base + alias + "/secret.mp4", base + strings.ToUpper(owner) + "/nested/own.mp4"} {
+		if got := clip(name); got != http.StatusNotFound {
+			t.Errorf("clip %q: got %d", name, got)
+		}
+		if got := subtitles(name).Code; got != http.StatusNotFound {
+			t.Errorf("subtitles %q: got %d", name, got)
+		}
+	}
+	if got := clip(base + owner + "/nested/own.mp4"); got != http.StatusUnprocessableEntity {
+		t.Errorf("owner clip: got %d, want empty-file error", got)
+	}
+	if got := subtitles(base + owner + "/nested/own.mp4"); got.Code != http.StatusOK || got.Body.String() != "WEBVTT\n\nOwn subtitles" {
+		t.Errorf("owner subtitles: got %d %q", got.Code, got.Body.String())
+	}
+	if got := subtitles(base + owner + "/no-subtitles.mp4").Code; got != http.StatusNotFound {
+		t.Errorf("cross-owner VTT: got %d", got)
+	}
+}
+
+func TestOwnerMediaRejectsSymlinkedPrefix(t *testing.T) {
+	owner := strings.Repeat("a", 64)
+	for _, prefix := range []string{".metube-oidc", ".metube-oidc/media"} {
+		t.Run(prefix, func(t *testing.T) {
+			s := testService(t)
+			real := ".metube-oidc/media/" + owner
+			if err := s.downloads.MkdirAll(real, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.downloads.Rename(prefix, prefix+"-real"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.downloads.Symlink(filepath.Base(prefix)+"-real", prefix); err != nil {
+				t.Fatal(err)
+			}
+			s.ownerMedia = true
+			if root, _, err := s.mediaRoot(real + "/video.mp4"); err == nil {
+				root.Close()
+				t.Fatal("opened symlinked prefix")
+			}
+		})
 	}
 }
 

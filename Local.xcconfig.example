@@ -5,6 +5,9 @@
 // can't sign in to siphon.vidur.xyz.
 SIPHON_OIDC_CLIENT_ID = 123456789012345678
 
+// For a native-auth MeTube build, set the API project ID and HTTPS server URL.
+// SIPHON_OIDC_API_AUDIENCE = 987654321098765432
+
 // Building with your own Apple account instead of Vidur's team:
 // DEVELOPMENT_TEAM = ABCDE12345
 // Bundle IDs must be unique to your team (App Group and keychain group follow).

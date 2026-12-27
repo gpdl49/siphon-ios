@@ -56,7 +56,7 @@ struct QueueView: View {
                     ContentUnavailableView(
                         "Nothing here yet",
                         systemImage: "square.and.arrow.down",
-                        description: Text("Share a video to Siphon from YouTube or Safari, or tap + to paste a link.")
+                        description: Text("Share a media link to Siphon, or tap + to paste one.")
                     )
                 } else if !queue.hasLoaded, queue.errorMessage == nil {
                     ProgressView()

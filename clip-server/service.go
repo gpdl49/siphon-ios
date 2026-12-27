@@ -33,11 +33,12 @@ const (
 )
 
 type service struct {
-	downloads *os.Root
-	scratch   string
-	ffmpeg    string
-	clips     chan struct{}
-	subtitles chan struct{}
+	downloads  *os.Root
+	ownerMedia bool
+	scratch    string
+	ffmpeg     string
+	clips      chan struct{}
+	subtitles  chan struct{}
 }
 
 type clipRequest struct {
@@ -112,7 +113,15 @@ func (s *service) clip(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-s.clips }()
 
-	source, info, err := s.openDownload(request.Filename)
+	root, filename, err := s.mediaRoot(request.Filename)
+	if err != nil {
+		http.Error(w, "video not found", http.StatusNotFound)
+		return
+	}
+	if root != s.downloads {
+		defer root.Close()
+	}
+	source, info, err := openDownload(root, filename)
 	if err != nil {
 		http.Error(w, "video not found", http.StatusNotFound)
 		return
@@ -172,10 +181,51 @@ func validFilename(filename string) bool {
 	return false
 }
 
-func (s *service) openDownload(filename string) (*os.File, fs.FileInfo, error) {
-	// os.Root confines symlinks to the mount. Open nonblocking and inspect the
+func (s *service) mediaRoot(filename string) (*os.Root, string, error) {
+	if !s.ownerMedia {
+		return s.downloads, filename, nil
+	}
+	parts := strings.SplitN(filename, "/", 4)
+	if len(parts) != 4 || parts[0] != ".metube-oidc" || parts[1] != "media" ||
+		len(parts[2]) != 64 || strings.Trim(parts[2], "0123456789abcdef") != "" {
+		return nil, "", fs.ErrInvalid
+	}
+	root := s.downloads
+	for _, part := range parts[:3] {
+		next, err := openDirectoryRoot(root, part)
+		if root != s.downloads {
+			root.Close()
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		root = next
+	}
+	return root, parts[3], nil
+}
+
+func openDirectoryRoot(root *os.Root, name string) (*os.Root, error) {
+	before, err := root.Lstat(name)
+	if err != nil || !before.IsDir() {
+		return nil, fs.ErrInvalid
+	}
+	child, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	// Compare with the opened directory itself in case the entry was replaced.
+	opened, err := child.Stat(".")
+	if err != nil || !os.SameFile(before, opened) {
+		child.Close()
+		return nil, fs.ErrInvalid
+	}
+	return child, nil
+}
+
+func openDownload(root *os.Root, filename string) (*os.File, fs.FileInfo, error) {
+	// os.Root confines symlinks to the selected directory. Inspect the
 	// same descriptor handed to ffmpeg, even if MeTube replaces the directory entry.
-	file, err := s.downloads.OpenFile(filename, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(filename, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -252,14 +302,22 @@ func (s *service) subtitle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-s.subtitles }()
 
-	video, _, err := s.openDownload(filename)
+	root, filename, err := s.mediaRoot(filename)
+	if err != nil {
+		http.Error(w, "video not found", http.StatusNotFound)
+		return
+	}
+	if root != s.downloads {
+		defer root.Close()
+	}
+	video, _, err := openDownload(root, filename)
 	if err != nil {
 		http.Error(w, "video not found", http.StatusNotFound)
 		return
 	}
 	video.Close()
 
-	data := s.findSubtitles(r.Context(), filename)
+	data := findSubtitles(r.Context(), root, filename)
 	if data == nil {
 		http.Error(w, "subtitles not found", http.StatusNotFound)
 		return

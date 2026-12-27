@@ -6,7 +6,7 @@ on:
       - 'clip-server/**'
       - '.github/workflows/siphon-clips.yml'
   push:
-    branches: [main]
+    branches: [main, pilot/native-oidc]
     paths:
       - 'clip-server/**'
       - '.github/workflows/siphon-clips.yml'
@@ -67,11 +67,11 @@ jobs:
           exit 1
 
       - name: Export tested image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pilot/native-oidc')
         run: docker save --output "$RUNNER_TEMP/siphon-clips-$ARCH.tar" "$IMAGE"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pilot/native-oidc')
         with:
           name: siphon-clips-${{ matrix.arch }}
           path: ${{ runner.temp }}/siphon-clips-${{ matrix.arch }}.tar
@@ -80,7 +80,7 @@ jobs:
 
   publish:
     needs: image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pilot/native-oidc')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

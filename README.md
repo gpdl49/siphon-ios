@@ -73,6 +73,24 @@ https://siphon.vidur.xyz  ── oauth2-proxy (needs the "siphon" role) ──�
 The [Siphon MCP server](server/README.md) provides separately authorized video
 submission, per-user job status and temporary clip exports over Streamable HTTP.
 
+### Opt in to MeTube-native OIDC
+
+For a build targeting a native-auth MeTube deployment, set
+`SIPHON_OIDC_API_AUDIENCE` in `Local.xcconfig` to the MeTube Zitadel project ID
+and set `SIPHON_DEFAULT_SERVER_URL` to the deployment's HTTPS base URL,
+including its path prefix if configured. Regenerate with XcodeGen and sign in
+again after installing the build. If Settings has a server override, clear it
+or set it to that same base URL.
+
+The app and Share Extension request the Zitadel project audience and project
+roles scopes. MeTube receives the access token as a bearer on the existing
+paths. The ID token is used for profile information and logout in native mode.
+A 401 triggers one refresh and retry, and a 403 shows the access-denied state.
+The optional server-side clip routes need the same native authorization.
+
+Leaving the audience empty keeps the existing OAuth2 Proxy ID-token flow.
+[Zitadel scopes](https://zitadel.com/docs/apis/openidoauth/scopes)
+
 ### Code layout
 
 | Path | What |

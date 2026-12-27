@@ -34,6 +34,7 @@ extension MeTubeClient {
     private func clipDownload(_ original: URLRequest, mime: String, ext: String) async throws -> URL {
         try await authenticated { token in
             var request = original
+            if usesNativeAuth { request.httpShouldHandleCookies = false }
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.setValue(mime, forHTTPHeaderField: "Accept")
             if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

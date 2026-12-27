@@ -2,13 +2,12 @@ import Foundation
 
 /// Async client for the MeTube HTTP API.
 ///
-/// With an `AuthManager`, every request carries `Authorization: Bearer <ID
-/// token>`. A 401/403/sign-in redirect triggers one refresh and one retry; a
-/// 403 with a fresh token is reported as `SiphonError.accessDenied`.
+/// Authenticated requests use the bearer selected by the build's OIDC configuration.
 struct MeTubeClient: Sendable {
     let baseURL: URL
     let auth: AuthManager?
     let session: URLSession
+    var usesNativeAuth: Bool { auth?.configuration.apiAudience != nil }
 
     init(baseURL: URL, auth: AuthManager?, session: URLSession = .shared) {
         self.baseURL = baseURL
@@ -81,7 +80,8 @@ struct MeTubeClient: Sendable {
     /// AVPlayer). Refreshes the token first if it is close to expiry.
     func authorizationHeaders() async throws -> [String: String] {
         guard let auth else { return [:] }
-        return ["Authorization": "Bearer \(try await auth.validIDToken())"]
+        try checkNativeServer()
+        return ["Authorization": "Bearer \(try await auth.validBearerToken())"]
     }
 
     // MARK: Transport
@@ -107,10 +107,11 @@ struct MeTubeClient: Sendable {
         _ operation: @Sendable (String?) async throws -> Value
     ) async throws -> Value {
         guard let auth else { return try await operation(nil) }
-        let token = try await auth.validIDToken()
+        try checkNativeServer()
+        let token = try await auth.validBearerToken()
         do {
             return try await operation(token)
-        } catch let error as SiphonError where error == .notSignedIn || error == .accessDenied {
+        } catch let error as SiphonError where error == .notSignedIn || (error == .accessDenied && !usesNativeAuth) {
             // The token was rejected. Refresh (or pick up another process's
             // refresh) and retry exactly once.
             let fresh = try await auth.refresh(rejecting: token)
@@ -123,10 +124,19 @@ struct MeTubeClient: Sendable {
         }
     }
 
+    private func checkNativeServer() throws {
+        guard usesNativeAuth else { return }
+        guard baseURL.scheme?.lowercased() == "https", baseURL.user == nil, baseURL.password == nil,
+              baseURL == ServerURL.normalize(AppConfig.defaultServerURLString) else {
+            throw SiphonError.server("Native sign-in requires the HTTPS MeTube server configured for this build. Use the default server in Settings.")
+        }
+    }
+
     /// Performs one request without following redirects. 401/redirect-to-IdP
     /// map to `.notSignedIn`, 403 to `.accessDenied`.
     private func perform(_ request: URLRequest, token: String?) async throws -> Data {
         var request = request
+        if usesNativeAuth { request.httpShouldHandleCookies = false }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 30
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
